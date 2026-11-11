@@ -69,6 +69,22 @@ Launch findings (verified by `SandboxTests`):
   `%ProgramFiles%` grants this by inheritance; a custom install directory must grant it
   explicitly (A12 installer).
 
+## 8. File monitoring: what happens when change events are lost
+
+REV7.2 and IMPL name the USN journal as the change source but do not say what to do when events
+are lost. **Decided (A5):** every loss path falls back to a rescan of the affected volume by the
+InitialScanner. A rescan is cheap because unchanged files are answered from the label cache. The
+loss paths are:
+
+- the journal ID changed or the saved USN fell out of the journal (reset, wrap, or a long outage);
+- a read fails at the saved position;
+- the debounce buffer is full (100,000 files) or the scan queue is full (50,000 paths);
+- a removable-volume `FileSystemWatcher` overflows its buffer.
+
+The saved journal position advances only while nothing is waiting (debouncer and queue empty),
+so a restart replays from the last idle point instead of dropping queued work. Removable volumes
+(usually FAT/exFAT, with no journal) are covered by a watcher plus an inventory on arrival.
+
 ## 14. Toast AppUserModelID
 
 Toasts from an unpackaged WPF helper require a Start-menu shortcut carrying an AppUserModelID; the

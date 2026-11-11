@@ -1,6 +1,6 @@
 // dlpctl / Program.cs
 // Purpose: local administrator diagnostics tool (IMPL-DLP-01 2.1.1). Connects to the service's
-// admin pipe and prints status. Commands planned for later steps: versions, poll, rescan,
+// admin pipe: status (A3) and rescan (A5). Commands planned for later steps: versions, poll,
 // test-toast, policies, diag, export-logs. There is no remote equivalent (REV7.2 6.5.4).
 // Security: must run from an elevated prompt (the pipe DACL admits only Administrators and
 // SYSTEM); the client requests Identification-level impersonation only, so the service can
@@ -29,6 +29,8 @@ internal static class DlpCtl
         {
             case "status":
                 return await StatusAsync().ConfigureAwait(false);
+            case "rescan":
+                return await RescanAsync().ConfigureAwait(false);
             case "help" or "-h" or "--help" or "/?":
                 PrintUsage();
                 return 0;
@@ -62,6 +64,8 @@ internal static class DlpCtl
                 : "policy        : none");
             Console.WriteLine(string.Create(culture, $"label cache   : {s.CacheFiles} files, outbox {s.CacheOutbox}"));
             Console.WriteLine(string.Create(culture, $"scanner       : {s.ScanQueueDepth} queued, {s.ScanScanned} scanned, {s.ScanCached} cached, {s.ScanWorkerFailures} worker failures"));
+            Console.WriteLine(string.Create(culture, $"initial scan  : {(s.InitialScanActive.Length > 0 ? "walking " + s.InitialScanActive : "idle")}, {s.InitialScanPending} pending, {s.InitialScanQueued} files queued"));
+            Console.WriteLine($"monitoring    : journal [{string.Join(", ", s.JournalVolumes)}], removable [{string.Join(", ", s.RemovableVolumes)}]");
             foreach (string warning in s.Warnings)
             {
                 Console.WriteLine($"warning       : {warning}");
@@ -69,21 +73,55 @@ internal static class DlpCtl
 
             return 0;
         }
-        catch (TimeoutException)
+        catch (Exception ex) when (ex is TimeoutException or UnauthorizedAccessException or IOException)
         {
-            Console.Error.WriteLine("Service not reachable (is DlpService running?).");
-            return 1;
+            return ReportPipeError(ex);
         }
-        catch (UnauthorizedAccessException)
+    }
+
+    /// <summary>Asks the service to walk every fixed volume again.</summary>
+    /// <returns>Exit code.</returns>
+    private static async Task<int> RescanAsync()
+    {
+        try
         {
-            Console.Error.WriteLine("Access denied: run dlpctl from an elevated administrator prompt.");
-            return 1;
+            AdminResponse response = await SendAsync(new AdminRequest { Rescan = new RescanRequest() }).ConfigureAwait(false);
+            if (response.BodyCase != AdminResponse.BodyOneofCase.Rescan)
+            {
+                Console.Error.WriteLine(response.BodyCase == AdminResponse.BodyOneofCase.Error
+                    ? $"Service error: {response.Error.Code} {response.Error.Message}"
+                    : "Unexpected response.");
+                return 1;
+            }
+
+            Console.WriteLine($"rescan queued : {string.Join(", ", response.Rescan.Roots)}");
+            return 0;
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is TimeoutException or UnauthorizedAccessException or IOException)
         {
-            Console.Error.WriteLine($"Pipe error: {ex.Message}");
-            return 1;
+            return ReportPipeError(ex);
         }
+    }
+
+    /// <summary>Prints a pipe failure.</summary>
+    /// <param name="ex">Exception.</param>
+    /// <returns>Exit code 1.</returns>
+    private static int ReportPipeError(Exception ex)
+    {
+        switch (ex)
+        {
+            case TimeoutException:
+                Console.Error.WriteLine("Service not reachable (is DlpService running?).");
+                break;
+            case UnauthorizedAccessException:
+                Console.Error.WriteLine("Access denied: run dlpctl from an elevated administrator prompt.");
+                break;
+            default:
+                Console.Error.WriteLine($"Pipe error: {ex.Message}");
+                break;
+        }
+
+        return 1;
     }
 
     /// <summary>Sends one request over the admin pipe and returns the response.</summary>
@@ -108,8 +146,9 @@ internal static class DlpCtl
     {
         Console.WriteLine("dlpctl - local DLP agent diagnostics (run elevated)");
         Console.WriteLine();
-        Console.WriteLine("  dlpctl status    trust and policy versions, cache statistics, warnings");
+        Console.WriteLine("  dlpctl status    trust and policy versions, cache, scanner and monitoring state, warnings");
+        Console.WriteLine("  dlpctl rescan    walk every fixed volume again (already scanned files come from the cache)");
         Console.WriteLine();
-        Console.WriteLine("Planned: versions, poll, rescan, test-toast, policies, diag, export-logs.");
+        Console.WriteLine("Planned: versions, poll, test-toast, policies, diag, export-logs.");
     }
 }

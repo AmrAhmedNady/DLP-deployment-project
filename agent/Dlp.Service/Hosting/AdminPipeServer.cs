@@ -1,7 +1,8 @@
 // Dlp.Service / Hosting/AdminPipeServer.cs
 // Purpose: local diagnostics endpoint for dlpctl (IMPL 2.1.1 "dlpctl: status, versions, ..."). A
 // message-mode named pipe under ProtectedPrefix\Administrators carries AdminRequest/AdminResponse
-// protobuf messages (contracts/admin_pipe.proto). Only read-only status is exposed in A3.
+// protobuf messages (contracts/admin_pipe.proto): read-only status (A3) and rescan (A5), which
+// only adds scanning work.
 // Security: the pipe DACL allows SYSTEM and BUILTIN\Administrators only (a non-elevated
 // administrator token has Administrators as deny-only and cannot open it) and explicitly denies
 // NETWORK so the pipe is unreachable over SMB. One client at a time, requests are size-bounded and
@@ -15,6 +16,7 @@ using Dlp.Contracts;
 using Dlp.Contracts.Admin;
 using Dlp.Service.Cache;
 using Dlp.Service.Infrastructure;
+using Dlp.Service.Monitoring;
 using Dlp.Service.Policy;
 using Dlp.Service.Scanning;
 using Dlp.Service.Trust;
@@ -36,6 +38,9 @@ public sealed partial class AdminPipeServer : BackgroundService
     private readonly PolicyStore _policy;
     private readonly LabelCache _cache;
     private readonly ScanScheduler _scanner;
+    private readonly InitialScanner _initial;
+    private readonly FileMonitor _monitor;
+    private readonly RemovableMediaWatcher _removable;
     private readonly TimeProvider _time;
     private readonly ILogger<AdminPipeServer> _logger;
 
@@ -45,16 +50,23 @@ public sealed partial class AdminPipeServer : BackgroundService
     /// <param name="policy">Policy store.</param>
     /// <param name="cache">Label cache.</param>
     /// <param name="scanner">Scan scheduler (queue depth and counters).</param>
+    /// <param name="initial">Initial scanner (progress, rescan).</param>
+    /// <param name="monitor">Change-journal monitor.</param>
+    /// <param name="removable">Removable-media watcher.</param>
     /// <param name="time">Clock.</param>
     /// <param name="logger">Logger.</param>
     public AdminPipeServer(AgentState state, TrustStore trust, PolicyStore policy, LabelCache cache,
-        ScanScheduler scanner, TimeProvider time, ILogger<AdminPipeServer> logger)
+        ScanScheduler scanner, InitialScanner initial, FileMonitor monitor, RemovableMediaWatcher removable,
+        TimeProvider time, ILogger<AdminPipeServer> logger)
     {
         _state = state;
         _trust = trust;
         _policy = policy;
         _cache = cache;
         _scanner = scanner;
+        _initial = initial;
+        _monitor = monitor;
+        _removable = removable;
         _time = time;
         _logger = logger;
     }
@@ -125,6 +137,7 @@ public sealed partial class AdminPipeServer : BackgroundService
         AdminResponse response = request.BodyCase switch
         {
             AdminRequest.BodyOneofCase.Status => new AdminResponse { Status = BuildStatus() },
+            AdminRequest.BodyOneofCase.Rescan => new AdminResponse { Rescan = new RescanResponse { Roots = { _initial.RequestFullRescan() } } },
             _ => new AdminResponse { Error = new ErrorResponse { Code = "unsupported", Message = "Unsupported request." } },
         };
         LogRequest(_logger, request.BodyCase.ToString());
@@ -156,6 +169,11 @@ public sealed partial class AdminPipeServer : BackgroundService
             ScanScanned = _scanner.Statistics.Scanned,
             ScanCached = _scanner.Statistics.Cached,
             ScanWorkerFailures = _scanner.Statistics.WorkerFailures,
+            InitialScanActive = _initial.ActiveRoot ?? string.Empty,
+            InitialScanPending = _initial.PendingRoots,
+            InitialScanQueued = _initial.Enumerated,
+            JournalVolumes = { _monitor.MonitoredRoots },
+            RemovableVolumes = { _removable.WatchedRoots },
         };
 
         if (status.TrustExpired)

@@ -70,4 +70,31 @@ public static class EventIds
 
     /// <summary>A scan failed unexpectedly (I/O, cache); the loop continues.</summary>
     public const int ScanFailed = 1502;
+
+    /// <summary>Initial scan of a volume started.</summary>
+    public const int InitialScanStarted = 1600;
+
+    /// <summary>Initial scan of a volume completed.</summary>
+    public const int InitialScanCompleted = 1601;
+
+    /// <summary>Initial scan failed; it is retried on the next request.</summary>
+    public const int InitialScanFailed = 1602;
+
+    /// <summary>A fixed volume's change journal cannot be opened.</summary>
+    public const int MonitorVolumeUnavailable = 1610;
+
+    /// <summary>A fixed volume has no change journal (FAT, exFAT).</summary>
+    public const int MonitorNoJournal = 1611;
+
+    /// <summary>Changes were lost (journal reset, wrap or overflow); a rescan was requested.</summary>
+    public const int MonitorJournalReset = 1612;
+
+    /// <summary>A file monitor cycle failed; it is retried at the next interval.</summary>
+    public const int MonitorCycleFailed = 1613;
+
+    /// <summary>Removable volume attached or detached.</summary>
+    public const int RemovableVolumeChanged = 1620;
+
+    /// <summary>A removable-volume watcher lost events; a rescan was requested.</summary>
+    public const int RemovableWatcherOverflow = 1621;
 }

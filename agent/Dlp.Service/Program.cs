@@ -3,8 +3,8 @@
 // automatic start, recovery restarts on failure; IMPL-DLP-01 2.1.1). Wires configuration, logging
 // (Event Log source "Dlp" plus rolling files) and the A3 modules: TrustStore, PolicyStore,
 // LabelCache, the admin pipe, the maintenance loop and (A4) the ScanScheduler with its sandboxed
-// parser worker. Later build steps add FileMonitor, Dlp.Connector, OsPolicyWriter,
-// HelperSupervisor and ServerLink here.
+// parser worker, and (A5) the FileMonitor, InitialScanner and RemovableMediaWatcher. Later build
+// steps add Dlp.Connector, OsPolicyWriter, HelperSupervisor and ServerLink here.
 // Security: the service makes no network connections in A3; data paths are fixed to
 // %ProgramData%\Dlp outside the Development environment.
 
@@ -12,6 +12,7 @@ using System.Runtime.Versioning;
 using Dlp.Service.Cache;
 using Dlp.Service.Hosting;
 using Dlp.Service.Infrastructure;
+using Dlp.Service.Monitoring;
 using Dlp.Service.Policy;
 using Dlp.Service.Scanning;
 using Dlp.Service.Trust;
@@ -68,11 +69,20 @@ builder.Services.AddSingleton<IWorkerSandbox, WorkerSandbox>();
 builder.Services.AddSingleton(new ScanQueue());
 builder.Services.AddSingleton(new ScanSchedulerOptions());
 builder.Services.AddSingleton<ScanScheduler>();
+builder.Services.AddSingleton(sp => new ScanExclusions(sp.GetRequiredService<AgentPaths>()));
+builder.Services.AddSingleton<IVolumeCatalog, SystemVolumeCatalog>();
+builder.Services.AddSingleton<InitialScanner>();
+builder.Services.AddSingleton<FileMonitor>();
+builder.Services.AddSingleton<RemovableMediaWatcher>();
 
 // Registration order matters: AgentStartup must complete before the background services run.
+// The singletons above double as hosted services so the admin pipe reads the same instances.
 builder.Services.AddHostedService<AgentStartup>();
 builder.Services.AddHostedService<MaintenanceService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ScanScheduler>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<InitialScanner>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<FileMonitor>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<RemovableMediaWatcher>());
 builder.Services.AddHostedService<AdminPipeServer>();
 
 using IHost host = builder.Build();

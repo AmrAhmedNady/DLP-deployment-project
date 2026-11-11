@@ -4,7 +4,7 @@ Living document, updated with every finished step. Authoritative design: ARCH-DL
 IMPL-DLP-01 rev 1.1 (IMPL). This file records what is built, how, which options were chosen and why,
 and what is still pending.
 
-Last updated: 2026-11-11 (A4 complete; A5 next)
+Last updated: 2026-11-11 (A1-A5 complete; elevated VM verification and A6 next)
 
 ## 1. Repository and scope
 
@@ -43,7 +43,7 @@ Environment notes:
 | A2 Dlp.Trust | Done, 43 tests (shared vectors, chain walk, expiry, hardening, TLS pins) |
 | A3 Service skeleton | Done, "done when" verified by smoke run + 56 tests |
 | A4 Worker sandbox + ScanScheduler | Done: worker, AppContainer + Job sandbox, scheduler; "done when" verified (7 sandbox + 38 scheduler tests) |
-| A5 FileMonitor | Pending |
+| A5 FileMonitor | Done: USN monitor, initial scan, removable watcher, `dlpctl rescan` (35 tests); live journal read needs an elevated VM check (L9) |
 | A6-A14 | Not started (out of scope of this pass) |
 
 ## 4. Finished steps (log)
@@ -286,22 +286,83 @@ Plus `SandboxTests.Scheduler_WithRealWorker_LabelsFile` (end to end through the 
 
 Full suite: 75 + 43 + 101 = 219 tests pass, build has 0 warnings.
 
+### 4.13 A5 file monitoring
+
+Files in `agent/Dlp.Service/Monitoring/` (event IDs 1600-1621, no paths in any message):
+
+- **`UsnRecordParser`.** Parses the `FSCTL_READ_USN_JOURNAL` buffer: an 8-byte next USN, then v2
+  or v3 records. It checks record length (≥ 8, 8-byte aligned, inside the buffer), version, header
+  size, name offset and length (even, 1-510 bytes, after the header, inside the record). It stops
+  at the first inconsistency and keeps the records before it.
+- **`UsnVolume`.**
+  - Opens `\\.\X:` (administrator rights) plus the root directory as the `OpenFileById` hint.
+  - `Query`, and `TryRead` with `READ_USN_JOURNAL_DATA_V1` (v2-v3 records, mask = content,
+    name, create, delete and close reasons).
+  - `ResolvePath` uses `OpenFileById` (attributes-only access, no reparse following) and then
+    `GetFinalPathNameByHandle`; only `\\?\X:\...` results are accepted.
+- **`ChangeDebouncer<T>`.** A file is queued only after 2 s without further changes. Capacity
+  100,000; when full the caller requests a rescan.
+- **`ScanExclusions`.** Excludes `%windir%`, both Program Files folders, the agent data and
+  binary roots, `\$Recycle.Bin\`, `\System Volume Information\`, `\$Extend\`, and `~$*` owner
+  files. Hidden files are deliberately not excluded.
+- **`FileMonitor`** (fixed NTFS/ReFS volumes, 1 s poll, up to 64 reads per cycle). Deleted files
+  leave the debouncer; due file IDs are resolved, filtered and queued at `Change`. The position is
+  saved as `usn:X` = `<journal id hex>:<usn>` only when idle (validation item 8). On the first
+  run it starts at the journal's end, because existing files are the initial scan's job. Every
+  loss path requests a volume rescan.
+- **`InitialScanner`.**
+  - One dedicated thread in `THREAD_MODE_BACKGROUND_BEGIN`; its own manual stack walk (no
+    recursion), so excluded directories are pruned before descending.
+  - `EnumerationOptions` skip reparse points (no junction loops or redirection) and offline,
+    recall-on-open and recall-on-data-access files.
+  - Back-pressure: when the queue is full it waits 1 s and retries.
+  - Fixed volumes are marked `initial:X = done` when complete. An interrupted walk restarts after
+    a reboot, and the cache makes the repeat cheap.
+  - `RequestScan(root)` is deduplicated. `RequestFullRescan()` re-walks every fixed volume.
+- **`RemovableMediaWatcher`.** Polls `DriveInfo` every 5 s. A new removable root gets a
+  `FileSystemWatcher` (subdirectories, name, write and size, 64 KiB buffer) and an inventory walk.
+  Watcher callbacks only touch the debouncer under a lock; queuing happens on the service loop. A
+  buffer overflow or a full debouncer requests a rescan of the drive. Detached drives are disposed.
+- **`IVolumeCatalog` / `SystemVolumeCatalog`.** Fixed and removable ready volumes; journal =
+  NTFS or ReFS. Network and optical drives are ignored.
+- **Admin pipe.** New `RescanRequest` / `RescanResponse` (`dlpctl rescan`; it only adds work).
+  `StatusResponse` fields 17-21: active walk, pending walks, files queued, journal volumes and
+  removable volumes. `dlpctl status` prints "initial scan" and "monitoring" lines.
+- **Wiring.** `ScanExclusions` is registered through a factory, because DI saw its two
+  constructors as ambiguous; the smoke run caught this.
+
+Tests: `MonitoringTests` (35):
+- parser: v2 and v3, an empty batch, 10 hostile-buffer cases, 2,000 random buffers;
+- path resolution of a real file ID, and unknown IDs giving null;
+- 4 extended-prefix cases; 9 exclusion cases, plus the agent directories;
+- debouncer quiet period, remove and capacity;
+- walk: files queued with exclusions applied, hidden files included, `~$` skipped;
+- a junction is not followed;
+- cancellation while the queue is full;
+- full rescan covers fixed volumes only and is deduplicated;
+- removable attach (inventory requested), change (one path queued after debounce, `~$` ignored)
+  and detach.
+
+Smoke run (Development, not elevated):
+- 1600 initial scan started;
+- 1610 the journal for C: cannot be opened without LocalSystem (expected);
+- files reach the scheduler; locked files are skipped as Busy;
+- the worker fails with `0x80008085` (see L8) and files end Pending + `worker_failed`, which is
+  the fail-safe path.
+
+Full suite: 75 + 43 + 136 = 254 tests pass, build has 0 warnings.
+
 ## 5. Pending steps
 
-1. A5 FileMonitor:
-   - USN journal reader: `FSCTL_QUERY_USN_JOURNAL` / `FSCTL_READ_USN_JOURNAL`, bounds-checked v2
-     and v3 records, last USN and journal ID persisted in the `state` table, and a full rescan
-     when the journal is reset;
-   - path resolution with `OpenFileById`;
-   - 2 s debounce per file ID; exclusions (Windows, Program Files, the agent data directory,
-     `~$*` temp files);
-   - enqueue at `ScanPriority.Change`, and schedule a rescan when `TryEnqueue` returns false.
-2. A5 initial scan:
-   - background thread in `THREAD_MODE_BACKGROUND_BEGIN`, progress in `state`, resumable,
-     `ScanPriority.Initial`;
-   - removable-media `FileSystemWatcher` (poll `DriveInfo` every 5 s);
-   - `dlpctl rescan`.
-3. Verify `SymbolicLink_IsSkipped` on a machine with Developer Mode or elevation (see L4).
+1. Verify on an elevated test VM, running as LocalSystem via `sc create` or PsExec:
+   - live journal following: modify a file, then it is queued within about 3 s;
+   - checkpoint and replay across a restart;
+   - journal reset (`fsutil usn deletejournal`) triggers a rescan;
+   - a USB stick (FAT32): attach, then inventory, then copy a file, then it is queued;
+   - `dlpctl status` and `dlpctl rescan`.
+2. Verify `SymbolicLink_IsSkipped` with Developer Mode or elevation (L4).
+3. A6 onwards (server link, outbox drain, connector, OS policy, helper, installer): not started.
+   Contracts C8 (tamper) and C9 (finding) are agent-side drafts for alignment with the server.
 
 ## 6. Decisions and options
 
@@ -312,6 +373,9 @@ Full suite: 75 + 43 + 101 = 219 tests pass, build has 0 warnings.
 | D3 | No new NuGet packages | - | REV7.2 section 18 library list is closed; Win32 via `LibraryImport` |
 | D4 | Worker sandbox is AppContainer + Job object | (a) restricted token at Low integrity (IMPL target); (b) AppContainer; (c) Low integrity only | Under SYSTEM, (a) either keeps network/disk reach or cannot load the runtime. (b) blocks network and user data while still reading `%ProgramFiles%`. Install directories outside `%ProgramFiles%` must grant ALL APPLICATION PACKAGES read access |
 | D5 | One worker process per file | (a) per file; (b) pooled | A compromised parser never sees a second file; start-up cost is acceptable |
+| D6 | Every lost-event path falls back to a volume rescan | (a) ignore; (b) full re-read of the journal; (c) rescan | (c) is always correct, and the cache makes it cheap; (b) is impossible once the journal has wrapped |
+| D7 | Journal checkpoint only when idle | (a) after every read; (b) only when idle | (a) loses queued but unscanned changes on restart; (b) replays them, and replays are answered from the cache |
+| D8 | Removable media via FileSystemWatcher | (a) USN where NTFS; (b) watcher for all removable | Most USB media are FAT/exFAT without a journal; one code path for all removable media |
 
 ## 7. Known limitations
 
@@ -335,3 +399,15 @@ Full suite: 75 + 43 + 101 = 219 tests pass, build has 0 warnings.
   re-hashed and re-parsed once. The entry is replaced (same file ID), not duplicated.
 - L7: Meeza BIN prefixes are not in the policy bundle schema yet, so the Meeza detector stays
   inactive (an empty list, as designed in A1) until a bundle field is defined.
+- L8 (dev environment): the worker runs in an AppContainer, which cannot read a build output under
+  the user profile. A Development console run therefore ends every file as `worker_failed`
+  (exit `0x80008085`). To scan for real in a dev run, grant ALL APPLICATION PACKAGES read access
+  once:
+  `icacls agent\Dlp.Service\bin\Debug\net10.0-windows /grant "*S-1-15-2-1:(OI)(CI)RX"`.
+  Installed under `%ProgramFiles%` this access is inherited. The tests grant it to their own
+  output directory.
+- L9: reading the change journal needs administrator rights, so the live journal path
+  (`UsnVolume.TryOpen`, `Query`, `TryRead`) is not exercised by the unprivileged test suite. The
+  parser, path resolution and all fallbacks are. See pending step 1.
+- L10: the saved journal position advances only when idle, so a file that is being scanned at
+  the moment of a crash can be missed until it changes again or the volume is rescanned.

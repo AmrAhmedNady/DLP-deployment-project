@@ -14,6 +14,7 @@ option csharp_namespace = "Dlp.Contracts.Admin";
 message AdminRequest {
   oneof body {
     StatusRequest status = 1;
+    RescanRequest rescan = 2;
   }
 }
 
@@ -21,10 +22,19 @@ message AdminResponse {
   oneof body {
     StatusResponse status = 1;
     ErrorResponse error = 2;
+    RescanResponse rescan = 3;
   }
 }
 
 message StatusRequest {}
+
+// Re-walks every fixed volume (files already scanned are answered from the cache). Only adds
+// work; it cannot skip, relax or clear anything.
+message RescanRequest {}
+
+message RescanResponse {
+  repeated string roots = 1;       // volumes queued for the walk
+}
 
 message StatusResponse {
   string agent_version = 1;
@@ -43,6 +53,11 @@ message StatusResponse {
   int64 scan_scanned = 14;         // files analysed since service start
   int64 scan_cached = 15;          // requests answered from the label cache since start
   int64 scan_worker_failures = 16; // files left Pending by a worker failure, timeout or limit
+  string initial_scan_active = 17; // root being walked, empty when idle
+  int64 initial_scan_pending = 18; // roots waiting to be walked
+  int64 initial_scan_queued = 19;  // files queued by walks since start
+  repeated string journal_volumes = 20;   // fixed volumes whose change journal is followed
+  repeated string removable_volumes = 21; // removable volumes being watched
 }
 
 message ErrorResponse {
