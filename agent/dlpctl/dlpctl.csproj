@@ -1,0 +1,15 @@
+<!--
+  File purpose: dlpctl, the local administrator diagnostics tool. Talks to the
+  service over the admin-only named pipe. There is no remote equivalent.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Dlp.Ctl</RootNamespace>
+    <AssemblyName>dlpctl</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Dlp.Contracts\Dlp.Contracts.csproj" />
+  </ItemGroup>
+</Project>

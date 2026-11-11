@@ -1,0 +1,18 @@
+<!--
+  File purpose: Dlp.Helper, the per-session user process (clipboard guard,
+  toasts, dialogs, OCR). Placeholder until build step A7. Targets a Windows 10
+  SDK version so WinRT toast and OCR APIs are available.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>Dlp.Helper</RootNamespace>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Dlp.Detection\Dlp.Detection.csproj" />
+    <ProjectReference Include="..\Dlp.Contracts\Dlp.Contracts.csproj" />
+  </ItemGroup>
+</Project>

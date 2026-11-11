@@ -1,0 +1,6 @@
+<!--
+  File purpose: makes .NET tools under tools/ use the agent's central package versions.
+-->
+<Project>
+  <Import Project="..\agent\Directory.Packages.props" />
+</Project>

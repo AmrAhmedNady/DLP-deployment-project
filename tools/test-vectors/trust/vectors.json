@@ -1,0 +1,105 @@
+{
+  "now": "2026-11-11T00:00:00Z",
+  "note": "TEST VECTORS ONLY. Keys in keys/ are public test keys and must never be used in production.",
+  "manifests": [
+    {
+      "name": "bootstrap-v1",
+      "trusted": "roots.json",
+      "path": "v1",
+      "expect": "accept"
+    },
+    {
+      "name": "walk-v2",
+      "trusted": "v1",
+      "path": "v2",
+      "expect": "accept"
+    },
+    {
+      "name": "walk-v3",
+      "trusted": "v2",
+      "path": "v3",
+      "expect": "accept"
+    },
+    {
+      "name": "one-signature",
+      "trusted": "v1",
+      "path": "negative/one-signature",
+      "expect": "ThresholdNotMet"
+    },
+    {
+      "name": "skips-version",
+      "trusted": "v1",
+      "path": "negative/skips-version",
+      "expect": "VersionNotNext"
+    },
+    {
+      "name": "expired",
+      "trusted": "v1",
+      "path": "negative/expired-v2",
+      "expect": "ManifestExpired"
+    },
+    {
+      "name": "tampered",
+      "trusted": "v1",
+      "path": "negative/tampered-v2",
+      "expect": "ThresholdNotMet"
+    },
+    {
+      "name": "v3-against-v1-roots",
+      "trusted": "v1",
+      "path": "v3",
+      "expect": "ThresholdNotMet"
+    }
+  ],
+  "bundles": [
+    {
+      "name": "bundle-v1",
+      "trusted": "v1",
+      "path": "policy/v1",
+      "installed": 0,
+      "expect": "accept"
+    },
+    {
+      "name": "bundle-v2-rotated-key",
+      "trusted": "v2",
+      "path": "policy/v2",
+      "installed": 1,
+      "expect": "accept"
+    },
+    {
+      "name": "bundle-v2-old-manifest",
+      "trusted": "v1",
+      "path": "policy/v2",
+      "installed": 1,
+      "expect": "UnknownSigner"
+    },
+    {
+      "name": "downgrade",
+      "trusted": "v1",
+      "path": "policy/v1",
+      "installed": 1,
+      "expect": "Downgrade"
+    },
+    {
+      "name": "unknown-signer",
+      "trusted": "v1",
+      "path": "negative/bundle-unknown-signer",
+      "installed": 0,
+      "expect": "UnknownSigner"
+    },
+    {
+      "name": "tampered",
+      "trusted": "v1",
+      "path": "negative/bundle-tampered",
+      "installed": 0,
+      "expect": "UnknownSigner"
+    },
+    {
+      "name": "signed-by-mismatch",
+      "trusted": "v1",
+      "path": "negative/bundle-signed-by-mismatch",
+      "installed": 0,
+      "expect": "SignerMismatch"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "description": "Core detector vectors (REV7.2 4.2). All identifiers are synthetic or published registry examples. 'expected' lists exact counts for the default detector set; detectors not listed must report 0. Reference date for NID validation: 2026-11-11.",
+  "today": "2026-11-11",
+  "cases": [
+    { "name": "nid-plain", "text": "29001011234567", "expected": { "nid": 1 } },
+    { "name": "nid-arabic-indic-keyword", "text": "الرقم القومي: ٢٩٠٠١٠١١٢٣٤٥٦٧", "expected": { "nid": 1 } },
+    { "name": "nid-split-groups", "text": "رقم قومي 2900 1011 2345 67", "expected": { "nid": 1 } },
+    { "name": "nid-tatweel-diacritics-keyword", "text": "الرقـــم القَوْمِي ۲۹۰۰۱۰۱۱۲۳۴۵۶۷", "expected": { "nid": 1 } },
+    { "name": "nid-zero-width-split", "text": "National ID: 2900101\u200B1234567", "expected": { "nid": 1 } },
+    { "name": "nid-list-space-separated", "text": "IDs: 29001011234567 30502021234561 28512121512345", "expected": { "nid": 3 } },
+    { "name": "nid-invoice-barcode", "text": "Invoice barcode 29001011234567", "expected": {} },
+    { "name": "nid-future-birth-date", "text": "National ID: 32912311234567", "expected": {} },
+    { "name": "nid-bad-governorate", "text": "National ID: 29001017734567", "expected": {} },
+    { "name": "nid-bad-century", "text": "National ID: 19001011234567", "expected": {} },
+    { "name": "iban-grouped", "text": "IBAN: EG38 0019 0005 0000 0000 2631 8000 2", "expected": { "iban": 1 } },
+    { "name": "iban-bad-check-digits", "text": "IBAN: EG39 0019 0005 0000 0000 2631 8000 2", "expected": {} },
+    { "name": "mobile-national", "text": "Mobile: 01012345678", "expected": { "mobile": 1 } },
+    { "name": "mobile-plus20", "text": "Call +201112345678", "expected": { "mobile": 1 } },
+    { "name": "mobile-0020", "text": "Phone 00201212345678", "expected": { "mobile": 1 } },
+    { "name": "mobile-bad-prefix", "text": "Mobile: 01312345678", "expected": {} },
+    { "name": "card-visa-grouped", "text": "Visa card 4111 1111 1111 1111", "expected": { "card": 1 } },
+    { "name": "card-mastercard", "text": "Card number: 5555555555554444", "expected": { "card": 1 } },
+    { "name": "card-luhn-fail", "text": "Card number: 4111111111111112", "expected": {} },
+    { "name": "secret-aws-key-id", "text": "key: AKIAIOSFODNN7EXAMPLE", "expected": { "secret": 1 } },
+    { "name": "secret-pem-header", "text": "-----BEGIN RSA PRIVATE KEY-----", "expected": { "secret": 1 } },
+    { "name": "secret-env-high-entropy", "text": "DB_PASSWORD=Xk9mQ2vLp8zR4tWb7Yc", "expected": { "secret": 1 } },
+    { "name": "secret-env-low-entropy", "text": "DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa", "expected": {} },
+    { "name": "plain-text", "text": "Meeting at 10:30 in room 204, budget 15000 EGP.", "expected": {} }
+  ]
+}

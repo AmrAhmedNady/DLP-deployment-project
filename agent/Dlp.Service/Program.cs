@@ -1,0 +1,63 @@
+// Dlp.Service / Program.cs
+// Purpose: entry point of the DLP Windows service (runs as LocalSystem in session 0, delayed
+// automatic start, recovery restarts on failure; IMPL-DLP-01 2.1.1). Wires configuration, logging
+// (Event Log source "Dlp" plus rolling files) and the A3 modules: TrustStore, PolicyStore,
+// LabelCache, the admin pipe and the maintenance loop. Later build steps add FileMonitor,
+// ScanScheduler, Dlp.Connector, OsPolicyWriter, HelperSupervisor and ServerLink here.
+// Security: the service makes no network connections in A3; data paths are fixed to
+// %ProgramData%\Dlp outside the Development environment.
+
+using System.Runtime.Versioning;
+using Dlp.Service.Cache;
+using Dlp.Service.Hosting;
+using Dlp.Service.Infrastructure;
+using Dlp.Service.Policy;
+using Dlp.Service.Trust;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.EventLog;
+using Microsoft.Extensions.Options;
+
+[assembly: SupportedOSPlatform("windows")]
+
+HostApplicationBuilder builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+{
+    Args = args,
+    ContentRootPath = AppContext.BaseDirectory,
+});
+
+builder.Services.AddWindowsService(options => options.ServiceName = "DlpService");
+builder.Services.Configure<AgentOptions>(builder.Configuration.GetSection(AgentOptions.SectionName));
+
+var agentOptions = new AgentOptions();
+builder.Configuration.GetSection(AgentOptions.SectionName).Bind(agentOptions);
+var paths = new AgentPaths(Options.Create(agentOptions), builder.Environment);
+
+builder.Logging.ClearProviders();
+builder.Logging.AddEventLog(new EventLogSettings { SourceName = "Dlp", LogName = "Application" });
+builder.Logging.AddProvider(new RollingFileLoggerProvider(paths.LogsDirectory));
+if (builder.Environment.IsDevelopment())
+{
+    builder.Logging.AddConsole();
+}
+
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton(paths);
+builder.Services.AddSingleton<AgentState>();
+builder.Services.AddSingleton<IColumnProtector>(sp =>
+    ColumnProtector.LoadOrCreate(Path.Combine(sp.GetRequiredService<AgentPaths>().KeysDirectory, "column.key")));
+builder.Services.AddSingleton(sp => new LabelCache(
+    sp.GetRequiredService<AgentPaths>().CacheDatabase, sp.GetRequiredService<IColumnProtector>()));
+builder.Services.AddSingleton<TrustStore>();
+builder.Services.AddSingleton<PolicyStore>();
+
+// Registration order matters: AgentStartup must complete before the background services run.
+builder.Services.AddHostedService<AgentStartup>();
+builder.Services.AddHostedService<MaintenanceService>();
+builder.Services.AddHostedService<AdminPipeServer>();
+
+using IHost host = builder.Build();
+await host.RunAsync().ConfigureAwait(false);
+return Environment.ExitCode;

@@ -1,0 +1,21 @@
+# Build output
+bin/
+obj/
+artifacts/
+TestResults/
+*.user
+*.suo
+.vs/
+.idea/
+
+# Never commit real key material or runtime data. Test vectors under
+# tools/test-vectors are synthetic and intentionally committed.
+*.pfx
+*.key
+!tools/test-vectors/**/*.key
+kek.bin
+cache.db*
+*.log
+
+# Local developer data directory used by the service in console mode
+DlpDev/

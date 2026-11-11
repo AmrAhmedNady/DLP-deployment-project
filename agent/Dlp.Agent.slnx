@@ -1,0 +1,22 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="Dlp.Detection/Dlp.Detection.csproj" />
+    <Project Path="Dlp.Trust/Dlp.Trust.csproj" />
+    <Project Path="Dlp.Contracts/Dlp.Contracts.csproj" />
+    <Project Path="Dlp.Connector/Dlp.Connector.csproj" />
+    <Project Path="Dlp.Service/Dlp.Service.csproj" />
+    <Project Path="Dlp.Worker/Dlp.Worker.csproj" />
+    <Project Path="Dlp.Helper/Dlp.Helper.csproj" />
+    <Project Path="Dlp.NmRelay/Dlp.NmRelay.csproj" />
+    <Project Path="dlpctl/dlpctl.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Dlp.Detection.Tests/Dlp.Detection.Tests.csproj" />
+    <Project Path="tests/Dlp.Trust.Tests/Dlp.Trust.Tests.csproj" />
+    <Project Path="tests/Dlp.Service.Tests/Dlp.Service.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="../tools/corpus/Dlp.Corpus/Dlp.Corpus.csproj" />
+    <Project Path="../tools/test-vectors/Dlp.VectorGen/Dlp.VectorGen.csproj" />
+  </Folder>
+</Solution>

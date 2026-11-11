@@ -1,0 +1,14 @@
+<!--
+  File purpose: Dlp.Trust class library (owner: member B). Verifies trust
+  manifests, policy bundles and release manifests over raw bytes, performs
+  bootstrap and chain walking, and validates TLS pins. No platform dependencies.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Dlp.Trust</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Dlp.Trust.Tests" />
+  </ItemGroup>
+</Project>

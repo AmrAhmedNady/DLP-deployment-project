@@ -1,0 +1,7 @@
+<!--
+  File purpose: makes .NET tools under tools/ use the same build, analyzer and
+  supply-chain settings as the agent.
+-->
+<Project>
+  <Import Project="..\agent\Directory.Build.props" />
+</Project>

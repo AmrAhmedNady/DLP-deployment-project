@@ -1,0 +1,17 @@
+<!--
+  File purpose: Dlp.Worker, the sandboxed parser process. Reads one job from
+  stdin, runs the Dlp.Detection pipeline and writes a finding record to stdout.
+  Sandbox launch (JobObject, restricted token) is build step A4.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Dlp.Worker</RootNamespace>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <InvariantTimezone>true</InvariantTimezone>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Dlp.Detection\Dlp.Detection.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,91 @@
+// File purpose: Protocol Buffers contract for the service <-> session helper named pipe
+// (IMPL-DLP-01 Appendix A.2). Transport: message-mode named pipe, one protobuf message per pipe
+// message, maximum 1 MiB per message. The service verifies the client PID belongs to the session
+// announced in Hello. Privacy rule: no message carries clipboard text or file content; only
+// detector counts and metadata. Frozen with the other contracts on 30 November 2026.
+
+syntax = "proto3";
+
+package dlp.helper.v1;
+
+option csharp_namespace = "Dlp.Contracts.Helper";
+
+// Envelope for every message sent by the helper.
+message HelperToService {
+  oneof body {
+    Hello hello = 1;
+    ClipboardEvent clipboard_event = 2;
+    DialogResult dialog_result = 3;
+    OcrResult ocr_result = 4;
+  }
+}
+
+// Envelope for every message sent by the service.
+message ServiceToHelper {
+  oneof body {
+    PolicySummary policy_summary = 1;
+    ShowToast show_toast = 2;
+    ShowDialog show_dialog = 3;
+    OcrRequest ocr_request = 4;
+  }
+}
+
+// First message after connecting. The service checks session_id against the client process.
+message Hello {
+  uint32 session_id = 1;
+  string user_sid = 2;
+  string helper_version = 3;
+}
+
+// Policy subset the helper needs: clipboard publisher allowlist, mode, panic banner, UI strings.
+message PolicySummary {
+  repeated string allowlisted_publishers = 1;
+  string mode = 2;                 // monitor | warn | enforce
+  bool panic_active = 3;
+  int64 policy_version = 4;
+  map<string, string> ui_strings = 5;
+  string language = 6;             // "ar" or "en"
+}
+
+// Clipboard guard result. Counts only; never the clipboard text.
+message ClipboardEvent {
+  map<string, int32> detector_counts = 1;
+  string foreground_publisher = 2;
+  string foreground_process = 3;
+  string action = 4;               // cleared | allowed | audit
+  int64 timestamp_unix_ms = 5;
+}
+
+// Notification shown by the helper.
+message ShowToast {
+  string kind = 1;                 // block | warn | usb_refused | panic_banner | test
+  string title = 2;
+  string body = 3;
+}
+
+// Exception request dialog (Should-have).
+message ShowDialog {
+  string dialog_id = 1;
+  string kind = 2;
+  string title = 3;
+  string body = 4;
+}
+
+// Result of a ShowDialog.
+message DialogResult {
+  string dialog_id = 1;
+  bool accepted = 2;
+  string justification = 3;
+}
+
+// OCR request for page images of a file owned by the helper's user (Should-have).
+message OcrRequest {
+  string request_id = 1;
+  repeated bytes page_images = 2;
+}
+
+// OCR result: detector counts only.
+message OcrResult {
+  string request_id = 1;
+  map<string, int32> detector_counts = 2;
+}

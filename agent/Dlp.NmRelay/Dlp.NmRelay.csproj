@@ -1,0 +1,11 @@
+<!--
+  File purpose: Dlp.NmRelay, the Chrome Native Messaging relay (Should-have,
+  step A14/B6). Placeholder only.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Dlp.NmRelay</RootNamespace>
+  </PropertyGroup>
+</Project>

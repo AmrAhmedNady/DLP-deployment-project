@@ -1,0 +1,18 @@
+<!--
+  File purpose: Dlp.Detection class library. Pure, platform-neutral content
+  classification (type detection, extraction, Arabic normalisation, detectors,
+  canaries, fingerprints, label resolution). Used by Dlp.Worker and Dlp.Helper.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Dlp.Detection</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="DocumentFormat.OpenXml" />
+    <PackageReference Include="PdfPig" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Dlp.Detection.Tests" />
+  </ItemGroup>
+</Project>

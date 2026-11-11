@@ -1,0 +1,46 @@
+// File purpose: Protocol Buffers contract for the local administrator pipe between dlpctl and the
+// service (closes validation gap G10: the architecture names dlpctl but not its IPC). The pipe
+// DACL admits only SYSTEM and the built-in Administrators group, and the server additionally
+// checks that the connected client token is elevated. There is no remote equivalent and no
+// command here may relax policy (REV7.2 6.5.4).
+
+syntax = "proto3";
+
+package dlp.admin.v1;
+
+option csharp_namespace = "Dlp.Contracts.Admin";
+
+message AdminRequest {
+  oneof body {
+    StatusRequest status = 1;
+  }
+}
+
+message AdminResponse {
+  oneof body {
+    StatusResponse status = 1;
+    ErrorResponse error = 2;
+  }
+}
+
+message StatusRequest {}
+
+message StatusResponse {
+  string agent_version = 1;
+  int64 trust_version = 2;
+  string trust_expires = 3;        // RFC 3339 UTC
+  bool trust_expired = 4;
+  string trust_source = 5;         // embedded | persisted
+  int64 policy_version = 6;        // 0 when no bundle is installed
+  string policy_mode = 7;          // monitor | warn | enforce | none
+  string policy_signed_by = 8;
+  int64 cache_files = 9;
+  int64 cache_outbox = 10;
+  string service_started = 11;     // RFC 3339 UTC
+  repeated string warnings = 12;
+}
+
+message ErrorResponse {
+  string code = 1;
+  string message = 2;
+}

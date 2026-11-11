@@ -1,0 +1,19 @@
+<!--
+  File purpose: Spike 5 agent-side scenarios and shared-vector tests for Dlp.Trust (build step A2).
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\Dlp.Trust\Dlp.Trust.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\..\tools\test-vectors\trust\**\*" Link="vectors\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

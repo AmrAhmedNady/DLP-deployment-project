@@ -1,0 +1,15 @@
+<!--
+  File purpose: generator for the shared trust test vectors in
+  tools/test-vectors/trust. The Python dlp-sign CLI must verify these vectors and
+  produce vectors that Dlp.Trust verifies. Keys it emits are TEST ONLY.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Dlp.VectorGen</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\agent\Dlp.Trust\Dlp.Trust.csproj" />
+  </ItemGroup>
+</Project>

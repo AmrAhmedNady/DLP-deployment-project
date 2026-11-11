@@ -1,0 +1,1 @@
+{"signatures":[{"key":"r1","sig":"2IV9NDrHR5wAWI\u002BNnZqtYOmcc2zLMOTK/rBa5TiQX\u002ByaNnc4LtruZ\u002B2dr9yauzLFNnDFQxQwHjI/kei2gqLN6A=="},{"key":"r2","sig":"25I1gkwgh\u002B08CSpJKED8AFDFpo6t/5w9XXP1FUg9RuBfks34/Cz0qObYAFGivtlwAfzVM/7boNvhZovKmAcIXQ=="}]}

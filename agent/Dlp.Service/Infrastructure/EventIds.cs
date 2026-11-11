@@ -1,0 +1,61 @@
+// Dlp.Service / Infrastructure/EventIds.cs
+// Purpose: stable Event Log event identifiers for source "Dlp" (IMPL-DLP-01 2.3 step 4 and section 7
+// troubleshooting refer to these messages). Administrators and the SIEM may filter on the numbers,
+// so existing values must never be renumbered.
+
+namespace Dlp.Service.Infrastructure;
+
+/// <summary>Event identifiers written by the service.</summary>
+public static class EventIds
+{
+    /// <summary>Service started.</summary>
+    public const int ServiceStarted = 1000;
+
+    /// <summary>Service stopping.</summary>
+    public const int ServiceStopping = 1001;
+
+    /// <summary>Not running as LocalSystem (development only).</summary>
+    public const int NotRunningAsSystem = 1002;
+
+    /// <summary>Fatal startup failure.</summary>
+    public const int StartupFailed = 1003;
+
+    /// <summary>Trust manifest accepted (embedded or persisted).</summary>
+    public const int TrustAccepted = 1100;
+
+    /// <summary>Trust manifest rejected.</summary>
+    public const int TrustRejected = 1101;
+
+    /// <summary>Persisted manifest chain truncated at the last valid version.</summary>
+    public const int TrustChainTruncated = 1102;
+
+    /// <summary>Trusted manifest or a delegated key is expired: bundles frozen.</summary>
+    public const int TrustExpired = 1103;
+
+    /// <summary>Policy bundle accepted and installed.</summary>
+    public const int PolicyAccepted = 1200;
+
+    /// <summary>Policy bundle rejected (signature, version, structure).</summary>
+    public const int PolicyRejected = 1201;
+
+    /// <summary>Installed policy failed re-verification at start (tampering or rollback).</summary>
+    public const int PolicyTampered = 1202;
+
+    /// <summary>No policy installed yet.</summary>
+    public const int PolicyMissing = 1203;
+
+    /// <summary>Label cache opened.</summary>
+    public const int CacheOpened = 1300;
+
+    /// <summary>Label cache pruned.</summary>
+    public const int CachePruned = 1301;
+
+    /// <summary>A maintenance cycle failed and will be retried.</summary>
+    public const int MaintenanceFailed = 1302;
+
+    /// <summary>Admin pipe request handled or refused.</summary>
+    public const int AdminPipe = 1400;
+
+    /// <summary>Admin pipe error.</summary>
+    public const int AdminPipeError = 1401;
+}

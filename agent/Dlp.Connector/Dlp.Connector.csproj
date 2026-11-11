@@ -1,0 +1,14 @@
+<!--
+  File purpose: Dlp.Connector module (owner: member C, build step A8). C# port of
+  the Chromium Content Analysis SDK agent hosted inside Dlp.Service. Placeholder
+  until Spike 1 records the pipe name, framing and print-handle semantics.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>Dlp.Connector</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Dlp.Contracts\Dlp.Contracts.csproj" />
+  </ItemGroup>
+</Project>

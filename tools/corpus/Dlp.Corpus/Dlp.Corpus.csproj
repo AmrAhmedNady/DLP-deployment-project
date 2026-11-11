@@ -1,0 +1,16 @@
+<!--
+  File purpose: synthetic corpus generator. Produces fictitious Egyptian NIDs,
+  IBANs, mobiles, cards and Arabic/English documents plus a false-positive
+  corpus. No real personal data is used. Usable as a library (tests) and as a
+  command-line tool that writes the corpus to disk.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Dlp.Corpus</RootNamespace>
+    <!-- CA5394: System.Random is intentional here. The generator must be reproducible from a
+         seed and its output is fictitious test data, never key material. -->
+    <NoWarn>$(NoWarn);CA5394</NoWarn>
+  </PropertyGroup>
+</Project>

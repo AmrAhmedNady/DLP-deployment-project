@@ -1,0 +1,47 @@
+<!--
+  File purpose: shared MSBuild settings for every agent project. Enforces nullable
+  reference types, warnings as errors, XML documentation on public members,
+  deterministic builds, NuGet vulnerability auditing and package lock files.
+-->
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Deterministic>true</Deterministic>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <!-- Every security rule of the .NET analyzers is enabled and, with
+         TreatWarningsAsErrors, fails the build. -->
+    <AnalysisModeSecurity>All</AnalysisModeSecurity>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+
+    <!-- Supply-chain controls: fail the build on known-vulnerable packages and pin
+         the resolved dependency graph in packages.lock.json. -->
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+
+    <Company>DLP Graduation Project Team</Company>
+    <Product>Edge-First Arabic-Aware DLP Agent</Product>
+    <Copyright>DLP Graduation Project Team</Copyright>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+
+  <!-- Tests: descriptive underscore names are allowed and synthetic data may use
+       System.Random (CA5394), which is never used for security decisions. -->
+  <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CA1707;CA5394;CA1515;CA1861</NoWarn>
+    <!-- Run the test host through dotnet.exe: on machines with Smart App Control the signed
+         testhost.exe refuses to load unsigned test assemblies (Code Integrity event 3033). -->
+    <UseAppHost>false</UseAppHost>
+  </PropertyGroup>
+  <ItemGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>

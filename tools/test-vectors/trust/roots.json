@@ -1,0 +1,17 @@
+{
+  "threshold": 2,
+  "roots": [
+    {
+      "id": "r1",
+      "pub": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEFz05KD1JRM1/WwbAjt/7aMEhjLCxyvoJtswMUX4RfCFlO07kBwzMlRVyas29NykIciJSOG3u5sAp4R69EBgs3g=="
+    },
+    {
+      "id": "r2",
+      "pub": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaUKLO2mj/tKeo3hXKEL8qF6dDBh2/5Ewjzm8aC1pZ8kAV4Dg3pRth2YEKGTyPLI\u002B1ntMf2dG4vQMgKWRFS2v4Q=="
+    },
+    {
+      "id": "r3",
+      "pub": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEljxoOlCvGfuMS6FLzTI/ZRUa1rWlmhR5xo8U3ZKj9KTBtF9X9nmXONK822Ty76psc11CL\u002B2tva7truNWkJKMFQ=="
+    }
+  ]
+}

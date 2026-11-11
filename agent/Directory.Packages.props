@@ -1,0 +1,35 @@
+<!--
+  File purpose: central package version management. Only libraries listed in
+  ARCH-DLP-REV7.2 section 18 (plus the test framework and Microsoft.Extensions
+  hosting pieces that ship with .NET) may be added here.
+  Security: transitive pinning lets this file override vulnerable transitive
+  dependencies; NuGetAudit (Directory.Build.props) fails the build on any known
+  advisory, so every bump must keep `dotnet restore` clean.
+-->
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Detection -->
+    <PackageVersion Include="DocumentFormat.OpenXml" Version="3.3.0" />
+    <PackageVersion Include="PdfPig" Version="0.1.11" />
+    <!-- Contracts -->
+    <PackageVersion Include="Google.Protobuf" Version="3.32.1" />
+    <PackageVersion Include="Grpc.Tools" Version="2.76.0" />
+    <!-- Service (latest .NET 10 LTS servicing release) -->
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.EventLog" Version="10.0.15" />
+    <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />
+    <!-- Transitive pin: SQLitePCLRaw.lib.e_sqlite3 <= 2.1.11 bundles a vulnerable SQLite
+         (GHSA-2m69-gcr7-jv3q, high). -->
+    <PackageVersion Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.14" />
+    <!-- Tests -->
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.0.0" />
+    <PackageVersion Include="xunit" Version="2.9.3" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,22 @@
+<!--
+  File purpose: Dlp.Contracts class library. Holds the Protocol Buffers messages
+  for the service-to-helper pipe (IMPL-DLP-01 A.2) and the local admin pipe used
+  by dlpctl, the policy bundle model (A.3) and bounded pipe-message helpers.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>Dlp.Contracts</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Google.Protobuf" />
+    <PackageReference Include="Grpc.Tools" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers; buildtransitive" />
+  </ItemGroup>
+  <ItemGroup>
+    <Protobuf Include="..\contracts\*.proto" GrpcServices="None" ProtoRoot="..\contracts" />
+  </ItemGroup>
+  <PropertyGroup>
+    <!-- Generated protobuf code carries no XML docs. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+</Project>

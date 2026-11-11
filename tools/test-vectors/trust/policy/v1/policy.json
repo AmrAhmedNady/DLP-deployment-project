@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "created": "2026-11-10T09:00:00Z",
+  "mode": "monitor",
+  "labels": {
+    "thresholds": {
+      "confidential": {
+        "nid": 5,
+        "secret": 1
+      },
+      "secret": {
+        "nid": 50,
+        "canary": 1
+      }
+    }
+  },
+  "groups": {
+    "finance": [
+      "S-1-5-21-1000000000-2000000000-3000000000-1001"
+    ],
+    "default": []
+  },
+  "usb": {
+    "finance": "readonly",
+    "*": "block"
+  },
+  "sanctioned": {
+    "confidential": [
+      "drive.google.com",
+      "company.sharepoint.com"
+    ]
+  },
+  "rules": [
+    {
+      "id": "r1",
+      "min_label": "confidential",
+      "channel": "browser_upload",
+      "groups": [
+        "*"
+      ],
+      "action": "block",
+      "pending_action": "warn",
+      "elevated_action": "block"
+    },
+    {
+      "id": "r2",
+      "min_label": "confidential",
+      "channel": "browser_paste",
+      "groups": [
+        "*"
+      ],
+      "action": "warn",
+      "elevated_action": "block"
+    }
+  ],
+  "offline_fallback": "block",
+  "canaries_sha256": [
+    "f4856c5d68086a76d7e60eac3b5c4f018a66236e1c8a335c4ea422150ca428b3"
+  ],
+  "edge_allowlist": [
+    "file://*",
+    "https://intranet.company.local"
+  ],
+  "panic_override": {
+    "policy_version": 1,
+    "max_hours": 72
+  },
+  "signed_by": "pol-test-1"
+}

@@ -1,0 +1,23 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = crlf
+insert_final_newline = true
+indent_style = space
+indent_size = 4
+trim_trailing_whitespace = true
+
+[*.{json,yml,yaml,xml,props,targets,csproj,slnx,wxs,wixproj}]
+indent_size = 2
+
+[*.cs]
+csharp_style_namespace_declarations = file_scoped:warning
+dotnet_sort_system_directives_first = true
+csharp_prefer_braces = true:warning
+# Security-relevant analyzers raised to errors.
+dotnet_diagnostic.CA2100.severity = error   # SQL injection review
+dotnet_diagnostic.CA5350.severity = error   # weak crypto
+dotnet_diagnostic.CA5351.severity = error   # broken crypto
+dotnet_diagnostic.CA3075.severity = error   # insecure DTD processing
+dotnet_diagnostic.CA2000.severity = none    # dispose analysis is too noisy for hosted services

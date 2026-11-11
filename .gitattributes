@@ -1,0 +1,6 @@
+# Signatures cover the exact file bytes (REV7.2 6.5.1: no canonicalisation), so signed material
+# and test vectors must never have their line endings rewritten by git.
+tools/test-vectors/** -text
+agent/Dlp.Service/EmbeddedTrust/** -text
+*.sig -text
+*.pem -text

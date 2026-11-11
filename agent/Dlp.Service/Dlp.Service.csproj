@@ -1,0 +1,39 @@
+<!--
+  File purpose: Dlp.Service, the Windows service (LocalSystem, session 0) that
+  hosts TrustStore, PolicyStore, LabelCache, the admin pipe and, in later steps,
+  FileMonitor, ScanScheduler, Dlp.Connector, OsPolicyWriter, HelperSupervisor
+  and ServerLink (IMPL-DLP-01 2.1.2).
+-->
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>Dlp.Service</RootNamespace>
+    <AssemblyName>Dlp.Service</AssemblyName>
+    <OutputType>Exe</OutputType>
+    <UserSecretsId></UserSecretsId>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
+    <PackageReference Include="Microsoft.Extensions.Logging.EventLog" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Dlp.Trust\Dlp.Trust.csproj" />
+    <ProjectReference Include="..\Dlp.Contracts\Dlp.Contracts.csproj" />
+    <ProjectReference Include="..\Dlp.Connector\Dlp.Connector.csproj" />
+    <ProjectReference Include="..\Dlp.Detection\Dlp.Detection.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Dlp.Service.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Embedded trust material (roots.json, trust.json, trust.sig) is copied next
+         to the binary. The installer (A12) replaces these with ceremony output. -->
+    <None Include="trust\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

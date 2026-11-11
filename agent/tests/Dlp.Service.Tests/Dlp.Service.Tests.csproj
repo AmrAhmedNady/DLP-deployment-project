@@ -1,0 +1,17 @@
+<!--
+  File purpose: tests for the Dlp.Service skeleton (build step A3): column
+  encryption, label cache, policy evaluation, policy and trust stores.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\Dlp.Service\Dlp.Service.csproj" />
+  </ItemGroup>
+</Project>
