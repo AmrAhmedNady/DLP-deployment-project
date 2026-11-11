@@ -39,6 +39,10 @@ message StatusResponse {
   int64 cache_outbox = 10;
   string service_started = 11;     // RFC 3339 UTC
   repeated string warnings = 12;
+  int64 scan_queue_depth = 13;     // paths waiting for the scanner
+  int64 scan_scanned = 14;         // files analysed since service start
+  int64 scan_cached = 15;          // requests answered from the label cache since start
+  int64 scan_worker_failures = 16; // files left Pending by a worker failure, timeout or limit
 }
 
 message ErrorResponse {

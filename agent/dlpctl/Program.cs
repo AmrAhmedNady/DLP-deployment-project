@@ -61,6 +61,7 @@ internal static class DlpCtl
                 ? string.Create(culture, $"policy        : v{s.PolicyVersion}, mode {s.PolicyMode}, signed by {s.PolicySignedBy}")
                 : "policy        : none");
             Console.WriteLine(string.Create(culture, $"label cache   : {s.CacheFiles} files, outbox {s.CacheOutbox}"));
+            Console.WriteLine(string.Create(culture, $"scanner       : {s.ScanQueueDepth} queued, {s.ScanScanned} scanned, {s.ScanCached} cached, {s.ScanWorkerFailures} worker failures"));
             foreach (string warning in s.Warnings)
             {
                 Console.WriteLine($"warning       : {warning}");

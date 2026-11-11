@@ -16,6 +16,7 @@ using Dlp.Contracts.Admin;
 using Dlp.Service.Cache;
 using Dlp.Service.Infrastructure;
 using Dlp.Service.Policy;
+using Dlp.Service.Scanning;
 using Dlp.Service.Trust;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -34,6 +35,7 @@ public sealed partial class AdminPipeServer : BackgroundService
     private readonly TrustStore _trust;
     private readonly PolicyStore _policy;
     private readonly LabelCache _cache;
+    private readonly ScanScheduler _scanner;
     private readonly TimeProvider _time;
     private readonly ILogger<AdminPipeServer> _logger;
 
@@ -42,15 +44,17 @@ public sealed partial class AdminPipeServer : BackgroundService
     /// <param name="trust">Trust store.</param>
     /// <param name="policy">Policy store.</param>
     /// <param name="cache">Label cache.</param>
+    /// <param name="scanner">Scan scheduler (queue depth and counters).</param>
     /// <param name="time">Clock.</param>
     /// <param name="logger">Logger.</param>
     public AdminPipeServer(AgentState state, TrustStore trust, PolicyStore policy, LabelCache cache,
-        TimeProvider time, ILogger<AdminPipeServer> logger)
+        ScanScheduler scanner, TimeProvider time, ILogger<AdminPipeServer> logger)
     {
         _state = state;
         _trust = trust;
         _policy = policy;
         _cache = cache;
+        _scanner = scanner;
         _time = time;
         _logger = logger;
     }
@@ -148,6 +152,10 @@ public sealed partial class AdminPipeServer : BackgroundService
             CacheFiles = _cache.CountFiles(),
             CacheOutbox = _cache.CountOutbox(),
             ServiceStarted = _state.StartedAt.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            ScanQueueDepth = _scanner.QueueDepth,
+            ScanScanned = _scanner.Statistics.Scanned,
+            ScanCached = _scanner.Statistics.Cached,
+            ScanWorkerFailures = _scanner.Statistics.WorkerFailures,
         };
 
         if (status.TrustExpired)

@@ -46,6 +46,22 @@ internal sealed class ServiceTestEnvironment : IDisposable
     /// <summary>Paths of this installation.</summary>
     public AgentPaths Paths { get; }
 
+    /// <summary>Column protector of the cache (decrypts finding paths in tests).</summary>
+    public IColumnProtector Protector => _protector;
+
+    /// <summary>Writes a user file under the installation root and returns its full path.</summary>
+    /// <param name="name">File name.</param>
+    /// <param name="content">Bytes.</param>
+    /// <returns>Absolute path.</returns>
+    public string WriteUserFile(string name, byte[] content)
+    {
+        string directory = Path.Combine(_root, "files");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, name);
+        File.WriteAllBytes(path, content);
+        return path;
+    }
+
     /// <summary>Fixed clock.</summary>
     public TimeProvider Time { get; }
 

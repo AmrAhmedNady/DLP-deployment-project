@@ -1,10 +1,10 @@
-# DLP Endpoint Agent - Developer Handover
+﻿# DLP Endpoint Agent - Developer Handover
 
 Living document, updated with every finished step. Authoritative design: ARCH-DLP-REV7.2 (REV7.2) and
 IMPL-DLP-01 rev 1.1 (IMPL). This file records what is built, how, which options were chosen and why,
 and what is still pending.
 
-Last updated: 2026-11-11 (remediation in progress)
+Last updated: 2026-11-11 (A4 complete; A5 next)
 
 ## 1. Repository and scope
 
@@ -42,7 +42,7 @@ Environment notes:
 | A1 Detection library | Done, review defects fixed, 75 tests |
 | A2 Dlp.Trust | Done, 43 tests (shared vectors, chain walk, expiry, hardening, TLS pins) |
 | A3 Service skeleton | Done, "done when" verified by smoke run + 56 tests |
-| A4 Worker sandbox + ScanScheduler | Worker + sandbox done (6 integration tests); ScanScheduler in progress |
+| A4 Worker sandbox + ScanScheduler | Done: worker, AppContainer + Job sandbox, scheduler; "done when" verified (7 sandbox + 38 scheduler tests) |
 | A5 FileMonitor | Pending |
 | A6-A14 | Not started (out of scope of this pass) |
 
@@ -212,20 +212,96 @@ Tests: `SandboxTests` (6, real worker in the real sandbox):
 The fixture grants the container SID read/execute on the test output directory, because a
 user-profile path is not readable by AppContainers (see D4).
 
-Full suite: 75 + 43 + 62 = 180 tests pass.
+Full suite at that point: 75 + 43 + 62 = 180 tests pass.
+
+### 4.12 A4 ScanScheduler
+
+Files in `agent/Dlp.Service/Scanning/`:
+
+- **`ScanQueue`.** Three priorities: `Connector`, then `Change`, then `Initial`.
+  - Deduplicated by path (case-insensitive). Re-queuing a path at a higher priority moves it up;
+    stale entries are skipped lazily and compacted.
+  - Bounded at 50,000 paths. `TryEnqueue` returns false when full; the producer decides, so the
+    A5 USN monitor must schedule a rescan.
+  - `DequeueAsync` waits for work.
+- **`ScanFile`.** Opens the file and reads its cache key from the same handle the bytes come from.
+  Security rules (the service is SYSTEM, so the path is untrusted):
+  - only `X:\...` paths are accepted: no `\\?\`, `\\.\PhysicalDrive0`, UNC, alternate data
+    streams, `..` or forward slashes;
+  - the first open does not follow reparse points, and symbolic links and junctions
+    (name-surrogate tags) are refused;
+  - other reparse files (OneDrive, dedup) are reopened normally and the file ID is compared;
+  - offline or recall-on-access files are skipped unread, so a scan never hydrates cloud
+    placeholders;
+  - files are shared for read, write and delete, so the user is never blocked.
+  The identity uses `FILE_ID_INFO` (64-bit serial, 128-bit ID), falling back to
+  `BY_HANDLE_FILE_INFORMATION` on FAT. The USN comes from `FSCTL_READ_FILE_USN_DATA`
+  (v2 and v3 records; 0 without a journal).
+- **`ScanScheduler`** (BackgroundService, concurrency 1, starts after `AgentState.Ready`).
+  For each path:
+  1. Open the file; failures count as Skipped.
+  2. Look up `TryGetFresh`. On a hit, apply any newer flag, rewrite the entry (current path,
+     last seen) and return Cached.
+  3. Files over 128 MiB are hashed in 1 MiB chunks and stored Pending + `size_limit` without
+     parsing.
+  4. Otherwise read the file, then check the identity again; if it changed, return Changed and
+     let the next change event re-queue it.
+  5. Hash in the service, look up the flag, and build the job from `PolicyStore.Effective`
+     (thresholds ≥ 1, sorted canaries, today in UTC).
+  6. Run the job. `Failed` and invalid results are retried twice with back-off (1 s, 2 s);
+     `Timeout` and `ResourceLimit` are not retried.
+  7. Validate the result: the hash must equal the service's, enums must be in range, there must
+     be at most 32 detectors and all known, counts must be ≥ 0, and there must be at most 64
+     reasons of `[a-z0-9_:]`, each up to 64 characters.
+  8. Final label = max(result, flag). With no valid result the file is stored as Pending with
+     `worker_failed`, `scan_timeout` or `resource_limit`, labelled Internal or the flag label.
+  9. `UpsertFile`, and enqueue a `finding` record (contract C9) when the label is ≥ Confidential
+     or the state is not Scanned.
+  10. Wipe the bytes (`CryptographicOperations.ZeroMemory`).
+  Paths are never logged (events 1500-1502 carry only status, kind and detail).
+- **`LabelCache.PeekOutbox(max)`** and the `OutboxRecord` record were added; A6 drains with them.
+- **Status.** `StatusResponse` fields 13-16 (queue depth, scanned, cached, worker failures) are
+  shown by `dlpctl status` as the "scanner" line.
+- **Wiring.** `Program.cs` registers `WorkerSandboxOptions` (`BinaryRoot\Dlp.Worker.exe`),
+  `IWorkerSandbox`, `ScanQueue`, `ScanSchedulerOptions` and `ScanScheduler`, which is a singleton
+  and also the hosted service, so the admin pipe reads the same counters. A Development smoke run
+  starts cleanly (events 1000/1100/1200/1300).
+
+Tests: `ScanSchedulerTests` (38 cases, fake sandbox):
+- Confidential stored with a finding (JSON fields; `path_enc` decrypts to the path);
+- no plain path in the payload;
+- Internal + Scanned has no finding;
+- cache hit; modified file rescanned; rename keeps one entry with the new path;
+- Failed twice then OK; Failed three times gives `worker_failed`;
+- timeout and resource limit are not retried;
+- seven invalid-result defects are rejected;
+- a flag is sent and raises the label, before and after the scan and on Pending files;
+- oversize files are not parsed;
+- missing files and directories are skipped;
+- symlink refused;
+- eight unsafe path shapes are rejected;
+- the job carries the bundle's canaries;
+- queue priority, dedupe and upgrade, bound, churn and waiting.
+Plus `SandboxTests.Scheduler_WithRealWorker_LabelsFile` (end to end through the real sandbox).
+
+Full suite: 75 + 43 + 101 = 219 tests pass, build has 0 warnings.
 
 ## 5. Pending steps
 
-1. A4 `ScanScheduler`:
-   - priority queue (connector, then USN, then initial scan), deduplicated by path and bounded,
-     concurrency 1;
-   - file identity (volume serial, file ID, size, last write, USN), cache check, size limit;
-   - flag lookup, thresholds and canaries from `PolicyStore.Effective`;
-   - retry `Failed` twice; `Timeout` and `ResourceLimit` get no retry and go Pending;
-   - validate the untrusted result;
-   - `UpsertFile`, plus a `finding` outbox record when the file is ≥ Confidential or not Scanned;
-   - status fields (queue depth, scanned count).
-2. A5 USN journal monitor, initial scan, removable-media watcher, `dlpctl rescan`.
+1. A5 FileMonitor:
+   - USN journal reader: `FSCTL_QUERY_USN_JOURNAL` / `FSCTL_READ_USN_JOURNAL`, bounds-checked v2
+     and v3 records, last USN and journal ID persisted in the `state` table, and a full rescan
+     when the journal is reset;
+   - path resolution with `OpenFileById`;
+   - 2 s debounce per file ID; exclusions (Windows, Program Files, the agent data directory,
+     `~$*` temp files);
+   - enqueue at `ScanPriority.Change`, and schedule a rescan when `TryEnqueue` returns false.
+2. A5 initial scan:
+   - background thread in `THREAD_MODE_BACKGROUND_BEGIN`, progress in `state`, resumable,
+     `ScanPriority.Initial`;
+   - removable-media `FileSystemWatcher` (poll `DriveInfo` every 5 s);
+   - `dlpctl rescan`.
+3. Verify `SymbolicLink_IsSkipped` on a machine with Developer Mode or elevation (see L4).
 
 ## 6. Decisions and options
 
@@ -249,3 +325,13 @@ Full suite: 75 + 43 + 62 = 180 tests pass.
   (no de-duplication across restarts); the server side should de-duplicate.
 - L3: `Dlp:DataDirectory` in Development is resolved relative to the current directory, not the
   content root (`DlpDev/` is git-ignored).
+- L4: on the development machine, creating a symbolic link needs elevation, so
+  `ScanSchedulerTests.SymbolicLink_IsSkipped` returns early (xunit 2 has no dynamic skip). The
+  name-surrogate check is therefore unverified until it runs elevated or with Developer Mode.
+- L5: files whose data is not local (OneDrive online-only, offline) are skipped, not inventoried.
+  This is deliberate (no hydration by the SYSTEM scanner). The connector (A8) must treat such a
+  file as Pending when the user copies it, because the copy hydrates it.
+- L6: a rename changes the USN and therefore the cache key (REV7.2 4.3), so renamed files are
+  re-hashed and re-parsed once. The entry is replaced (same file ID), not duplicated.
+- L7: Meeza BIN prefixes are not in the policy bundle schema yet, so the Meeza detector stays
+  inactive (an empty list, as designed in A1) until a bundle field is defined.

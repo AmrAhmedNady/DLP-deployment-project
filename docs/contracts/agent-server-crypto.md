@@ -73,3 +73,32 @@ Outbox kind `tamper`, payload JSON `{"type": "...", "policy_version": N, "detail
 `policy_reverification_failed` (detail = failure code or `missing`) or `policy_signer_not_current`
 (detail = signer id). Contains no content or paths. To be aligned with the server telemetry schema
 in A6.
+
+## C9. Finding outbox record (provisional, agent side only)
+
+Outbox kind `finding`, written by the ScanScheduler when a file is Confidential or Secret, or when
+its state is not `scanned` (the policy's pending action applies to it). Payload (UTF-8 JSON):
+
+```json
+{
+  "sha256": "<64 lower-case hex>",
+  "label": "public|internal|confidential|secret",
+  "state": "scanned|pending|unscanned_image|encrypted_archive",
+  "file_type": "unknown|plain_text|pdf|docx|xlsx|pptx|zip|image|legacy_ole|binary",
+  "size": 12345,
+  "detector_counts": { "nid": 5 },
+  "reasons": ["nid:5"],
+  "policy_version": 3,
+  "scanned_at": "2026-11-11T20:00:00Z",
+  "path_enc": "<base64>"
+}
+```
+
+- No content, matched values or file names in clear. `reasons` are the stable reason codes of
+  `Dlp.Detection.ReasonCodes`, plus `detector:count` entries.
+- `path_enc` is the full path, sealed with the local AES-GCM column key (associated data
+  `outbox.finding.path`, same blob format as the cache columns). It exists so that the path is
+  never stored in clear at rest. ServerLink (A6) opens it at send time and transmits the path
+  inside the pinned TLS channel. The server never receives the column key.
+- `policy_version` 0 means the built-in Monitor baseline was in effect.
+- To be aligned with the server telemetry schema in A6.

@@ -61,6 +61,14 @@ public sealed record CachedFile
     public long LastSeen { get; init; }
 }
 
+/// <summary>One queued telemetry record.</summary>
+/// <param name="Id">Row id (ascending in creation order).</param>
+/// <param name="Kind">Record kind (finding, tamper, event).</param>
+/// <param name="Payload">Serialised record.</param>
+/// <param name="CreatedAt">Creation time (Unix seconds).</param>
+/// <param name="Attempts">Delivery attempts so far.</param>
+public sealed record OutboxRecord(long Id, string Kind, byte[] Payload, long CreatedAt, int Attempts);
+
 /// <summary>SQLite-backed label cache.</summary>
 public sealed class LabelCache
 {
@@ -277,6 +285,27 @@ public sealed class LabelCache
         command.Parameters.AddWithValue("$payload", payload);
         command.Parameters.AddWithValue("$at", now.ToUnixTimeSeconds());
         return (long)command.ExecuteScalar()!;
+    }
+
+    /// <summary>Returns the oldest outbox records without removing them (A6 drains and deletes after acknowledgement).</summary>
+    /// <param name="max">Maximum number of records.</param>
+    /// <returns>Records, oldest first.</returns>
+    public IReadOnlyList<OutboxRecord> PeekOutbox(int max)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(max, 1);
+        using SqliteConnection connection = Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "SELECT id, kind, payload, created_at, attempts FROM outbox ORDER BY id LIMIT $max;";
+        command.Parameters.AddWithValue("$max", max);
+        using SqliteDataReader reader = command.ExecuteReader();
+        var result = new List<OutboxRecord>();
+        while (reader.Read())
+        {
+            result.Add(new OutboxRecord(reader.GetInt64(0), reader.GetString(1), (byte[])reader.GetValue(2),
+                reader.GetInt64(3), reader.GetInt32(4)));
+        }
+
+        return result;
     }
 
     /// <summary>Number of file entries.</summary>

@@ -61,4 +61,13 @@ public static class EventIds
 
     /// <summary>Admin pipe error.</summary>
     public const int AdminPipeError = 1401;
+
+    /// <summary>A scan request was not read (gone, link, directory, not local); debug level.</summary>
+    public const int ScanSkipped = 1500;
+
+    /// <summary>The parser worker failed, timed out, hit a limit or returned an invalid result.</summary>
+    public const int ScanWorkerFailed = 1501;
+
+    /// <summary>A scan failed unexpectedly (I/O, cache); the loop continues.</summary>
+    public const int ScanFailed = 1502;
 }

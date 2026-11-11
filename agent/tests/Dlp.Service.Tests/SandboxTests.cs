@@ -106,6 +106,26 @@ public class SandboxTests : IClassFixture<SandboxFixture>
         Assert.True(outcome.Kind == WorkerOutcomeKind.ResourceLimit, outcome.Kind + " " + outcome.Detail);
     }
 
+    /// <summary>End to end: the scheduler reads a file, the real worker labels it, the cache stores it.</summary>
+    [Fact]
+    public async Task Scheduler_WithRealWorker_LabelsFile()
+    {
+        using var env = new ServiceTestEnvironment();
+        string text = string.Join('\n', Enumerable.Range(0, 5).Select(i => $"National ID: 2900101123456{i}"));
+        string path = env.WriteUserFile("roster.txt", Encoding.UTF8.GetBytes(text));
+        var scheduler = new ScanScheduler(new ScanQueue(), _sandbox, env.Cache, env.Protector, env.LoadPolicy(),
+            new Hosting.AgentState(env.Time), env.Time, new ScanSchedulerOptions(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ScanScheduler>.Instance);
+
+        Assert.Equal(ScanDisposition.Scanned, await scheduler.ScanFileAsync(path, CancellationToken.None));
+        Assert.Equal(0, scheduler.Statistics.WorkerFailures);
+        Cache.CachedFile stored = Assert.Single(env.Cache.FindByHash(
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)))));
+        Assert.Equal(Label.Confidential, stored.Label);
+        Assert.Equal(ScanState.Scanned, stored.State);
+        Assert.Equal(1, env.Cache.CountOutbox());
+    }
+
     /// <summary>The wall-clock limit kills the job (50 ms is shorter than .NET start-up, so it always fires).</summary>
     [Fact]
     public async Task Worker_TimeoutKillsJob()
