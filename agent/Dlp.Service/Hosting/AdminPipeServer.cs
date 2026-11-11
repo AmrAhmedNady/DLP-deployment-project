@@ -27,6 +27,8 @@ public sealed partial class AdminPipeServer : BackgroundService
 {
     private const int MaxRequestBytes = 4096;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MinBackoff = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(60);
 
     private readonly AgentState _state;
     private readonly TrustStore _trust;
@@ -57,6 +59,7 @@ public sealed partial class AdminPipeServer : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await _state.Ready.WaitAsync(stoppingToken).ConfigureAwait(false);
+        TimeSpan backoff = MinBackoff;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -64,6 +67,7 @@ public sealed partial class AdminPipeServer : BackgroundService
                 await using NamedPipeServerStream pipe = CreatePipe();
                 await pipe.WaitForConnectionAsync(stoppingToken).ConfigureAwait(false);
                 await HandleAsync(pipe, stoppingToken).ConfigureAwait(false);
+                backoff = MinBackoff;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -72,8 +76,11 @@ public sealed partial class AdminPipeServer : BackgroundService
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                                            or OperationCanceledException or Google.Protobuf.InvalidProtocolBufferException)
             {
-                LogError(_logger, ex.GetType().Name);
-                await Task.Delay(TimeSpan.FromMilliseconds(250), _time, stoppingToken).ConfigureAwait(false);
+                // A persistent failure (for example creating the ProtectedPrefix pipe without
+                // administrator rights in a console run) must not flood the logs.
+                LogError(_logger, ex.GetType().Name, (int)backoff.TotalSeconds);
+                await Task.Delay(backoff, _time, stoppingToken).ConfigureAwait(false);
+                backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, MaxBackoff.Ticks));
             }
         }
     }
@@ -151,8 +158,13 @@ public sealed partial class AdminPipeServer : BackgroundService
         if (policy is null)
         {
             status.Warnings.Add(_policy.CommittedVersion > 0
-                ? "Installed policy failed verification; no bundle enforced."
-                : "No policy bundle installed.");
+                ? "Installed policy failed verification; built-in Monitor baseline applies."
+                : "No policy bundle installed; built-in Monitor baseline applies.");
+        }
+        else if (_policy.SignerNotInCurrentManifest)
+        {
+            status.Warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                $"Policy v{policy.Header.Version} is signed by '{policy.Header.SignedBy}', which the current trust manifest no longer lists (revoked or rotated key)."));
         }
 
         status.Warnings.Add("Server link not implemented yet (build step A6): no enrolment, telemetry or polling.");
@@ -162,6 +174,7 @@ public sealed partial class AdminPipeServer : BackgroundService
     [LoggerMessage(EventId = EventIds.AdminPipe, Level = LogLevel.Information, Message = "admin pipe request: {Request}")]
     private static partial void LogRequest(ILogger logger, string request);
 
-    [LoggerMessage(EventId = EventIds.AdminPipeError, Level = LogLevel.Warning, Message = "admin pipe error ({ErrorType})")]
-    private static partial void LogError(ILogger logger, string errorType);
+    [LoggerMessage(EventId = EventIds.AdminPipeError, Level = LogLevel.Warning,
+        Message = "admin pipe error ({ErrorType}); retrying in {RetrySeconds} s")]
+    private static partial void LogError(ILogger logger, string errorType, int retrySeconds);
 }

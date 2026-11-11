@@ -97,6 +97,19 @@ public sealed class PolicyBundle
     {
     }
 
+    /// <summary>
+    /// Built-in fail-safe used while no verified bundle is enforced (first start, or the installed
+    /// bundle failed re-verification): Monitor mode, no rules, REV7.2 default thresholds. Detection
+    /// and findings keep running; nothing is blocked on unverified configuration.
+    /// </summary>
+    public static PolicyBundle Baseline { get; } = new()
+    {
+        Version = 0,
+        Created = DateTimeOffset.UnixEpoch,
+        Mode = PolicyMode.Monitor,
+        SignedBy = "builtin",
+    };
+
     /// <summary>Global bundle version.</summary>
     public long Version { get; private init; }
 

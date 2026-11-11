@@ -8,8 +8,14 @@
 // "policy.installed_version" is the commit point, so a crash never leaves a mixed bundle.
 // Security: a bundle whose bytes no longer verify, or whose version is lower than the committed
 // version (on-disk rollback), is refused and reported as tampering; the inbox is never trusted.
+// While no verified bundle is enforced, Effective is the built-in Monitor baseline. A bundle signed
+// by a key that the current manifest no longer lists keeps being enforced (REV7.2 6.5.1 rule 4:
+// the last accepted policy stays in force) but raises a Critical event, a tamper outbox record and
+// a dlpctl warning, because key removal is how a compromised policy key is revoked.
 
+using System.Buffers;
 using System.Globalization;
+using System.Text.Json;
 using Dlp.Service.Cache;
 using Dlp.Service.Infrastructure;
 using Dlp.Service.Trust;
@@ -29,6 +35,9 @@ public sealed partial class PolicyStore
     /// <summary>State key holding the committed bundle version.</summary>
     internal const string InstalledVersionKey = "policy.installed_version";
 
+    /// <summary>Outbox record kind for tamper and integrity alerts.</summary>
+    internal const string TamperRecordKind = "tamper";
+
     private readonly AgentPaths _paths;
     private readonly TrustStore _trust;
     private readonly LabelCache _cache;
@@ -36,6 +45,7 @@ public sealed partial class PolicyStore
     private readonly ILogger<PolicyStore> _logger;
     private readonly Lock _gate = new();
     private InstalledPolicy? _current;
+    private bool _signerNotCurrent;
 
     /// <summary>Creates the store; call <see cref="Load"/> after the trust store and cache are ready.</summary>
     /// <param name="paths">Agent paths.</param>
@@ -60,6 +70,21 @@ public sealed partial class PolicyStore
             lock (_gate)
             {
                 return _current;
+            }
+        }
+    }
+
+    /// <summary>The bundle to evaluate against: the installed one, or the built-in Monitor baseline.</summary>
+    public PolicyBundle Effective => Current?.Bundle ?? PolicyBundle.Baseline;
+
+    /// <summary>True when the enforced bundle's signer is absent from the current trust manifest.</summary>
+    public bool SignerNotInCurrentManifest
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _signerNotCurrent;
             }
         }
     }
@@ -143,6 +168,7 @@ public sealed partial class PolicyStore
             AtomicFile.WriteAllBytes(VersionPath(header.Version, "json"), document);
             _cache.SetState(InstalledVersionKey, header.Version.ToString(CultureInfo.InvariantCulture));
             _current = new InstalledPolicy(header, bundle);
+            _signerNotCurrent = false;
             DeleteOlderVersions(header.Version);
             LogAccepted(_logger, header.Version, bundle.Mode, header.SignedBy);
             return true;
@@ -170,11 +196,64 @@ public sealed partial class PolicyStore
             }
 
             LogAccepted(_logger, header.Version, bundle.Mode, header.SignedBy);
+            CheckSignerCurrent();
         }
         catch (Exception ex) when (ex is TrustVerificationException or IOException)
         {
-            LogTampered(_logger, committed, ex is TrustVerificationException tv ? tv.Failure.ToString() : "missing");
+            string failure = ex is TrustVerificationException tv ? tv.Failure.ToString() : "missing";
+            LogTampered(_logger, committed, failure);
+            RecordTamper("policy_reverification_failed", committed, failure);
         }
+    }
+
+    /// <summary>
+    /// Checks that the enforced bundle's signer is still listed in the current manifest. Runs at
+    /// start and must be called again whenever a newer manifest is accepted (ServerLink, A6).
+    /// </summary>
+    public void CheckSignerCurrent()
+    {
+        InstalledPolicy? installed;
+        bool listed;
+        lock (_gate)
+        {
+            installed = _current;
+            if (installed is null)
+            {
+                _signerNotCurrent = false;
+                return;
+            }
+
+            listed = _trust.Current.PolicySigningKeys.Any(
+                k => string.Equals(k.Id, installed.Header.SignedBy, StringComparison.Ordinal));
+            bool raised = !listed && !_signerNotCurrent;
+            _signerNotCurrent = !listed;
+            if (!raised)
+            {
+                return;
+            }
+        }
+
+        LogSignerNotCurrent(_logger, installed.Header.Version, installed.Header.SignedBy, _trust.Current.Version);
+        RecordTamper("policy_signer_not_current", installed.Header.Version, installed.Header.SignedBy);
+    }
+
+    /// <summary>Queues a tamper alert for the server (identifiers and versions only, no content).</summary>
+    /// <param name="type">Alert type.</param>
+    /// <param name="policyVersion">Affected bundle version.</param>
+    /// <param name="detail">Failure code or signer id.</param>
+    private void RecordTamper(string type, long policyVersion, string detail)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", type);
+            writer.WriteNumber("policy_version", policyVersion);
+            writer.WriteString("detail", detail);
+            writer.WriteEndObject();
+        }
+
+        _cache.Enqueue(TamperRecordKind, buffer.WrittenSpan.ToArray(), _time.GetUtcNow());
     }
 
     /// <summary>Removes installed bundle files older than <paramref name="keep"/>.</summary>
@@ -226,8 +305,12 @@ public sealed partial class PolicyStore
     private static partial void LogRejected(ILogger logger, TrustFailure failure, string detail);
 
     [LoggerMessage(EventId = EventIds.PolicyTampered, Level = LogLevel.Critical,
-        Message = "installed policy v{Version} failed re-verification ({Failure}); no bundle is enforced until a valid one is received")]
+        Message = "installed policy v{Version} failed re-verification ({Failure}); built-in Monitor baseline applies until a valid bundle is received")]
     private static partial void LogTampered(ILogger logger, long version, string failure);
+
+    [LoggerMessage(EventId = EventIds.PolicySignerNotCurrent, Level = LogLevel.Critical,
+        Message = "enforced policy v{Version} is signed by '{SignedBy}', which trust manifest v{TrustVersion} no longer lists; still enforced until a newer bundle arrives")]
+    private static partial void LogSignerNotCurrent(ILogger logger, long version, string signedBy, long trustVersion);
 
     [LoggerMessage(EventId = EventIds.PolicyMissing, Level = LogLevel.Warning,
         Message = "no policy bundle installed yet")]

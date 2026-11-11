@@ -44,6 +44,9 @@ public static class EventIds
     /// <summary>No policy installed yet.</summary>
     public const int PolicyMissing = 1203;
 
+    /// <summary>Enforced bundle is signed by a key the current manifest no longer lists (revoked or rotated out).</summary>
+    public const int PolicySignerNotCurrent = 1204;
+
     /// <summary>Label cache opened.</summary>
     public const int CacheOpened = 1300;
 

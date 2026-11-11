@@ -39,9 +39,9 @@ Environment notes:
 
 | Step | Status |
 |---|---|
-| A1 Detection library | Done (remediation in progress) |
-| A2 Dlp.Trust | Code done; tests pending |
-| A3 Service skeleton | Done except startup blocker (in progress) |
+| A1 Detection library | Done, review defects fixed, 75 tests |
+| A2 Dlp.Trust | Done, 43 tests (shared vectors, chain walk, expiry, hardening, TLS pins) |
+| A3 Service skeleton | Done, "done when" verified by smoke run + 56 tests |
 | A4 Worker sandbox + ScanScheduler | Pending |
 | A5 FileMonitor | Pending |
 | A6-A14 | Not started (out of scope of this pass) |
@@ -100,16 +100,61 @@ end-to-end smoke run is blocked on this machine by Smart App Control refusing `D
 
 Result: 75/75 detection tests pass.
 
+### 4.6 Policy fixes (A3 review)
+
+- **Fail-safe baseline.** `PolicyBundle.Baseline` (version 0, Monitor, no rules, default thresholds,
+  `signed_by = "builtin"`) and `PolicyStore.Effective => Current?.Bundle ?? Baseline`. Every later
+  consumer (connector, scheduler, OS policy writer) must evaluate against `Effective`, never `Current`.
+- **Revoked/rotated signer.** `PolicyStore.CheckSignerCurrent()` runs after the installed bundle
+  re-verifies. If its `signed_by` is not in the *current* manifest's `policy_signing_keys`, the bundle
+  stays enforced (REV7.2 6.5.1 rule 4) but: Critical event **1204** `PolicySignerNotCurrent`, one
+  `tamper` outbox record, `SignerNotInCurrentManifest = true`, and a `dlpctl status` warning. The flag
+  clears when a bundle from a current key installs. **A6 must call `CheckSignerCurrent()` after every
+  `TrustStore.AcceptNext`.**
+- **Tamper record.** Re-verification failure also queues a `tamper` outbox record. Payload (JSON,
+  no content): `{"type":"policy_reverification_failed"|"policy_signer_not_current","policy_version":N,"detail":"..."}`.
+  The server-side schema is not defined yet (A6/S-steps); the kind string is `tamper`.
+- **Elevated tier on pending content.** `PolicyEvaluator.RuleAction` applies `elevated_action` as a
+  tightening step to pending/unscanned content too.
+- **Admin pipe.** Proto comment corrected (no separate elevation check exists; the DACL plus UAC
+  deny-only Administrators SID is what requires an elevated client). Error loop now backs off
+  1 s -> 60 s instead of logging every 250 ms.
+
+### 4.7 Test suites
+
+`Dlp.Trust.Tests` (43): `VectorTests` drives every case in `tools/test-vectors/trust/vectors.json`
+(the same file the Python side must pass); `ChainTests` (walk v1->v3 with persistence order, stop at
+first bad link, expired trusted manifest still accepts successor but freezes bundles, expired
+embedded manifest bootstraps, already-expired successor rejected except on replay, delegated key
+expiry, installed-bundle re-verification across rotation, policy key cannot sign a release);
+`HardeningTests` (one root counted once, non-root ignored, threshold < 2 or > roots refused,
+duplicate JSON properties, duplicate public keys, non-UTC timestamps, loose base64, wrong-length
+signatures, P-384 keys, size limit, TLS pin validation against a CA generated per test).
+
+`Dlp.Service.Tests` (56): `CacheTests` (AES-GCM column binding/tamper, DPAPI key file, cache-key
+freshness, no plaintext path in `cache.db*`, flags only raise, pruning, newer-schema refusal),
+`PolicyTests` (vector bundle, 9 malformed-bundle cases, baseline, mode caps, sanctioned, pending,
+Elevated, panic, scoping, 12 destination-matcher cases incl. suffix and userinfo attacks, IDN),
+`StoreTests` (trust bootstrap/replay/truncation/persist, policy install+restart, tamper fallback,
+on-disk rollback, inbox downgrade, unknown signer, signer removed from manifest).
+
+Helpers: `TrustTestSupport.cs` (fixed `TimeProvider` subclass, signing with TEST keys) is linked
+as source into both suites (no helper DLL, see L1); `ServiceTestEnvironment` builds an isolated
+installation in `%TEMP%\dlp-tests\<guid>`.
+
+### 4.8 A3 smoke run (Development console)
+
+`DOTNET_ENVIRONMENT=Development dotnet bin\Debug\net10.0-windows\Dlp.Service.dll` with the TEST
+bundle `tools/test-vectors/trust/policy/v1` dropped in `Dlp.Service\DlpDev\inbox`:
+events 1002 (not SYSTEM), 1300 cache opened, 1100 trust v1 accepted (embedded), 1203 no policy,
+1200 policy v1 accepted (Monitor, pol-test-1), 1000 started. The admin pipe cannot be created
+without administrator rights (expected; see 4.6 backoff).
+
 ## 5. Pending steps
 
-1. policy-fixes: `PolicyStore.Effective` built-in Monitor baseline; alert when installed bundle signer
-   is absent from the current manifest; Elevated tier tightens pending actions; admin proto comment.
-3. `Dlp.Trust.Tests` (vectors-driven, chain walk, expiry semantics, parser hardening, TLS pin).
-4. `Dlp.Service.Tests` (ColumnProtector, LabelCache, PolicyBundle, PolicyEvaluator,
-   DestinationMatcher, PolicyStore, TrustStore).
-5. Docs referenced by code: `docs/architecture-validation.md`, `docs/contracts/agent-server-crypto.md`.
-6. A4 worker contract + `Dlp.Worker` + `WorkerSandbox`; A4 `ScanScheduler`.
-7. A5 USN journal monitor, initial scan, removable-media watcher, `dlpctl rescan`.
+1. Docs referenced by code: `docs/architecture-validation.md`, `docs/contracts/agent-server-crypto.md`.
+2. A4 worker contract + `Dlp.Worker` + `WorkerSandbox`; A4 `ScanScheduler`.
+3. A5 USN journal monitor, initial scan, removable-media watcher, `dlpctl rescan`.
 
 ## 6. Decisions and options
 
@@ -123,5 +168,11 @@ Result: 75/75 detection tests pass.
 
 - L1 (dev environment): Smart App Control is On on the development machine and blocks unsigned,
   reputation-less DLLs (`Dlp.Trust.dll`, `Dlp.Corpus.dll`) with Code Integrity events 3033/3077.
-  Production binaries are Authenticode-signed (A12), so this only affects local runs. Workarounds:
-  run on a VM / machine without SAC, or sign dev builds with a certificate the CI policy trusts.
+  Production binaries are Authenticode-signed (A12), so this only affects local runs. The verdict
+  is intermittent (the same `Dlp.Trust.dll` was blocked in one run and allowed in the next).
+  Check `Microsoft-Windows-CodeIntegrity/Operational` events 3033/3077 when a load fails.
+  Workarounds: rerun, run on a VM / machine without SAC, or sign dev builds.
+- L2: the outbox `tamper` record is queued on every start while the condition persists
+  (no de-duplication across restarts); the server side should de-duplicate.
+- L3: `Dlp:DataDirectory` in Development is resolved relative to the current directory, not the
+  content root (`DlpDev/` is git-ignored).

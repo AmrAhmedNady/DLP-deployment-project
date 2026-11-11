@@ -1,8 +1,9 @@
 // File purpose: Protocol Buffers contract for the local administrator pipe between dlpctl and the
 // service (closes validation gap G10: the architecture names dlpctl but not its IPC). The pipe
-// DACL admits only SYSTEM and the built-in Administrators group, and the server additionally
-// checks that the connected client token is elevated. There is no remote equivalent and no
-// command here may relax policy (REV7.2 6.5.4).
+// DACL admits only SYSTEM and the built-in Administrators group and denies NETWORK. Under UAC a
+// non-elevated administrator token carries Administrators as deny-only, so the DACL alone requires
+// an elevated client. There is no remote equivalent and no command here may relax policy
+// (REV7.2 6.5.4).
 
 syntax = "proto3";
 

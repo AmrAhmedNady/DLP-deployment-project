@@ -4,8 +4,9 @@
 // is not sanctioned THEN action. The most restrictive matching rule wins; the bundle mode then caps
 // the result (Monitor -> audit, Warn -> block becomes warn). Panic activation and its 72-hour clock
 // are build step A10; this class only accepts a "panic active" input that forces Monitor.
-// Security: the Elevated tier can only tighten (max of action and elevated action); files that
-// could not be scanned use the rule's pending action, defaulting to the normal action, never allow.
+// Security: the Elevated tier can only tighten (max of action and elevated action), for scanned and
+// unscanned files alike; files that could not be scanned use the rule's pending action, defaulting
+// to the normal action, never allow.
 
 using Dlp.Detection;
 
@@ -102,17 +103,20 @@ public static class PolicyEvaluator
     /// <returns>Action or null.</returns>
     private static PolicyAction? RuleAction(PolicyRule rule, EvaluationRequest request)
     {
+        PolicyAction action;
         if (request.State != ScanState.Scanned)
         {
-            return rule.PendingAction ?? rule.Action;
+            action = rule.PendingAction ?? rule.Action;
         }
-
-        if (request.Label < rule.MinLabel)
+        else if (request.Label < rule.MinLabel)
         {
             return null;
         }
+        else
+        {
+            action = rule.Action;
+        }
 
-        PolicyAction action = rule.Action;
         if (request.Elevated && rule.ElevatedAction is { } elevated && elevated > action)
         {
             action = elevated;

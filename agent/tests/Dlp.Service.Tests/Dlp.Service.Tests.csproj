@@ -14,4 +14,12 @@
   <ItemGroup>
     <ProjectReference Include="..\..\Dlp.Service\Dlp.Service.csproj" />
   </ItemGroup>
+  <!-- Vector access and TEST-key signing helpers are shared with Dlp.Trust.Tests as source, not as
+       a helper assembly (Smart App Control blocks extra unsigned DLLs in testhost). -->
+  <ItemGroup>
+    <Compile Include="..\Dlp.Trust.Tests\TrustTestSupport.cs" Link="Shared\TrustTestSupport.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\..\tools\test-vectors\trust\**\*" Link="vectors\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
