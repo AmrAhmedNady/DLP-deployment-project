@@ -150,11 +150,19 @@ events 1002 (not SYSTEM), 1300 cache opened, 1100 trust v1 accepted (embedded), 
 1200 policy v1 accepted (Monitor, pol-test-1), 1000 started. The admin pipe cannot be created
 without administrator rights (expected; see 4.6 backoff).
 
+### 4.9 Documentation referenced by code
+
+- `docs/contracts/agent-server-crypto.md`: C1 encodings, C2 TLS pinning (server must send the CA),
+  C3 sidecar, C4 manifest, C5 delegated documents, C6 chain walk endpoint, C7 canary hash format,
+  C8 provisional tamper record. The Python side must implement against this file.
+- `docs/architecture-validation.md`: items 5, 6, 7, 14, G10 (already cited in code) plus new
+  items 15 (canary brute force, limitation), 16 (encrypted Office), 17 (policy baseline),
+  18 (signer removed from manifest). Item numbers are stable.
+
 ## 5. Pending steps
 
-1. Docs referenced by code: `docs/architecture-validation.md`, `docs/contracts/agent-server-crypto.md`.
-2. A4 worker contract + `Dlp.Worker` + `WorkerSandbox`; A4 `ScanScheduler`.
-3. A5 USN journal monitor, initial scan, removable-media watcher, `dlpctl rescan`.
+1. A4 worker contract + `Dlp.Worker` + `WorkerSandbox`; A4 `ScanScheduler`.
+2. A5 USN journal monitor, initial scan, removable-media watcher, `dlpctl rescan`.
 
 ## 6. Decisions and options
 
