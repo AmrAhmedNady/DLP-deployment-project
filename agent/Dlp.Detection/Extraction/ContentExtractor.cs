@@ -1,7 +1,8 @@
 // Dlp.Detection / Extraction/ContentExtractor.cs
 // Purpose: dispatches a stream to the right extractor by detected type, and extracts ZIP archives
 // with nesting depth 1 (REV7.2 4.1): documents inside a ZIP are scanned, archives inside a ZIP are
-// not. Encrypted entries mark the file Encrypted-archive.
+// not. Encrypted entries and password-protected Office documents (CFB-wrapped) mark the file
+// Encrypted-archive.
 // Security: ZipGuard pre-checks every container; each entry is copied through BoundedReadStream so
 // the real decompressed size is enforced even when headers lie.
 
@@ -30,12 +31,15 @@ internal static class ContentExtractor
                 PdfExtractor.Extract(content, context);
                 break;
             case FileKind.Docx or FileKind.Xlsx or FileKind.Pptx:
-                if (!ZipGuard.IsWithinLimits(content, context.Options))
+                if (!ZipGuard.IsWithinLimits(content, context.Options, context.RemainingDecompressedBytes, out long declared))
                 {
                     context.AddReason(ReasonCodes.ArchiveLimit);
                     context.MarkState(ScanState.Pending);
                     return;
                 }
+
+                // The SDK decompresses the parts itself, so the declared size is charged up front.
+                context.RemainingDecompressedBytes -= declared;
 
                 if (kind == FileKind.Docx)
                 {
@@ -64,6 +68,10 @@ internal static class ContentExtractor
                 context.MarkState(ScanState.UnscannedImage);
                 context.AddReason(ReasonCodes.ImageOnly);
                 break;
+            case FileKind.LegacyOle when CfbInspector.IsEncryptedOfficeDocument(content):
+                context.MarkState(ScanState.EncryptedArchive);
+                context.AddReason(ReasonCodes.Encrypted);
+                break;
             case FileKind.LegacyOle or FileKind.Binary:
                 context.AddReason(ReasonCodes.Unsupported);
                 break;
@@ -80,7 +88,8 @@ internal static class ContentExtractor
     /// <param name="depth">Current depth (0).</param>
     private static void ExtractZip(Stream content, ExtractionContext context, int depth)
     {
-        if (!ZipGuard.IsWithinLimits(content, context.Options))
+        // Entries are charged by their real size in CopyBounded, so the declared total is not deducted here.
+        if (!ZipGuard.IsWithinLimits(content, context.Options, context.RemainingDecompressedBytes, out _))
         {
             context.AddReason(ReasonCodes.ArchiveLimit);
             context.MarkState(ScanState.Pending);

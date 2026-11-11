@@ -1,7 +1,7 @@
 // Dlp.Detection / LabelResolver.cs
 // Purpose: label resolution (REV7.2 4.2): administrator flag, then exact fingerprint, then detector
 // thresholds from the signed bundle, then the default label Internal. A flag can only raise the
-// label above the detector result, never lower it.
+// label above the detector result, never lower it. Any canary hit is Secret regardless of thresholds.
 
 namespace Dlp.Detection;
 
@@ -59,6 +59,13 @@ public static class LabelResolver
     {
         ArgumentNullException.ThrowIfNull(counts);
         ArgumentNullException.ThrowIfNull(thresholds);
+
+        // A canary is a planted copy of known-Secret content (REV7.2 4.2): it forces Secret even
+        // when a bundle omits or misconfigures the canary threshold.
+        if (counts.TryGetValue(DetectorNames.Canary, out int canaries) && canaries > 0)
+        {
+            return Label.Secret;
+        }
 
         Label detected = Label.Internal;
         foreach (Label candidate in new[] { Label.Secret, Label.Confidential })

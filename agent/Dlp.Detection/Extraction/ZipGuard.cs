@@ -3,6 +3,8 @@
 // entry is decompressed: entry count, declared total size and per-entry compression ratio. This
 // rejects obvious zip bombs cheaply; BoundedReadStream catches archives whose headers lie, and the
 // worker's JobObject memory cap is the last line of defence.
+// The declared size is checked against the budget still left for the whole file, so a document
+// nested inside a ZIP cannot start again from the full per-file limit.
 
 using System.IO.Compression;
 
@@ -19,9 +21,12 @@ internal static class ZipGuard
     /// </summary>
     /// <param name="content">Seekable ZIP stream.</param>
     /// <param name="options">Limits.</param>
+    /// <param name="remainingBytes">Decompression budget still available for this file.</param>
+    /// <param name="declaredTotal">Sum of the declared uncompressed entry sizes.</param>
     /// <returns>True when entry count, declared size and ratios are acceptable.</returns>
-    public static bool IsWithinLimits(Stream content, DetectionOptions options)
+    public static bool IsWithinLimits(Stream content, DetectionOptions options, long remainingBytes, out long declaredTotal)
     {
+        declaredTotal = 0;
         content.Position = 0;
         try
         {
@@ -31,11 +36,10 @@ internal static class ZipGuard
                 return false;
             }
 
-            long total = 0;
             foreach (ZipArchiveEntry entry in zip.Entries)
             {
-                total += entry.Length;
-                if (total > options.MaxDecompressedBytes)
+                declaredTotal += entry.Length;
+                if (declaredTotal > remainingBytes)
                 {
                     return false;
                 }

@@ -64,7 +64,7 @@ public class ExtractionTests
         }
 
         zip.Position = 0;
-        Assert.False(ZipGuard.IsWithinLimits(zip, Options));
+        Assert.False(ZipGuard.IsWithinLimits(zip, Options, Options.MaxDecompressedBytes, out _));
 
         FindingRecord record = DetectionPipeline.Analyze(zip, "bomb.zip", Options, LabelThresholds.Default);
         Assert.Contains(ReasonCodes.ArchiveLimit, record.Reasons);

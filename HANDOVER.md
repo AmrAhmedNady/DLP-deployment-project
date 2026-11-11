@@ -89,11 +89,20 @@ Verification: the host now builds and constructs all singletons on a clean data 
 end-to-end smoke run is blocked on this machine by Smart App Control refusing `Dlp.Trust.dll`
 (see section 7, L1).
 
+### 4.5 Detection fixes (A1 review)
+
+| Defect | Fix | Test (`RemediationTests`) |
+|---|---|---|
+| A canary hit was Secret only if the bundle kept a `canary` threshold; a bundle omitting it or setting 0 downgraded planted Secret content | `LabelResolver.Resolve` returns Secret for any canary count > 0 before thresholds | `Canary_IsSecret_*` |
+| Password-protected DOCX/XLSX/PPTX are CFB containers, so they were "unsupported_format" and labelled Internal + Scanned | New `Extraction/CfbInspector` walks the CFB directory chain (header DIFAT + DIFAT chain + FAT) looking for an `EncryptedPackage` stream; hit -> `EncryptedArchive` + `encrypted_content` (policy pending action applies) | `EncryptedOfficeDocument_IsEncryptedArchive`, `LegacyCompoundFile_IsUnsupported` |
+| Hostile CFB | All sectors bounds-checked, loops capped (4096 directory sectors, 1024 DIFAT sectors) | `CompoundFile_WithFatCycle_Terminates`, `..._OutOfRangeSectors_IsRejected` |
+| OOXML nested inside a ZIP was checked against the full per-file limit, not what remains | `ZipGuard.IsWithinLimits(content, options, remainingBytes, out declaredTotal)`; OOXML charges its declared size to `RemainingDecompressedBytes` (the SDK decompresses itself); plain ZIP entries keep being charged by real size in `CopyBounded` | `NestedDocx_UsesRemainingBudget` |
+
+Result: 75/75 detection tests pass.
+
 ## 5. Pending steps
 
-1. detection-fixes: canary always Secret; encrypted OOXML (CFB `EncryptedPackage`) -> EncryptedArchive;
-   nested OOXML inside a ZIP must use the remaining decompression budget.
-2. policy-fixes: `PolicyStore.Effective` built-in Monitor baseline; alert when installed bundle signer
+1. policy-fixes: `PolicyStore.Effective` built-in Monitor baseline; alert when installed bundle signer
    is absent from the current manifest; Elevated tier tightens pending actions; admin proto comment.
 3. `Dlp.Trust.Tests` (vectors-driven, chain walk, expiry semantics, parser hardening, TLS pin).
 4. `Dlp.Service.Tests` (ColumnProtector, LabelCache, PolicyBundle, PolicyEvaluator,
