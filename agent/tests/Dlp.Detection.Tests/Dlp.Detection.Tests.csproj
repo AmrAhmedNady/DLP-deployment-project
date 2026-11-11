@@ -14,7 +14,13 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\Dlp.Detection\Dlp.Detection.csproj" />
-    <ProjectReference Include="..\..\..\tools\corpus\Dlp.Corpus\Dlp.Corpus.csproj" />
+  </ItemGroup>
+  <!-- The corpus generator is compiled into the test assembly rather than referenced as a
+       separate DLL: Smart App Control on developer machines refuses to load the unsigned
+       Dlp.Corpus.dll into testhost (Code Integrity event 3077). -->
+  <ItemGroup>
+    <Compile Include="..\..\..\tools\corpus\Dlp.Corpus\CorpusBuilder.cs" Link="Corpus\CorpusBuilder.cs" />
+    <Compile Include="..\..\..\tools\corpus\Dlp.Corpus\SyntheticIdentifiers.cs" Link="Corpus\SyntheticIdentifiers.cs" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="..\..\..\tools\test-vectors\detectors\*.json" Link="vectors\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

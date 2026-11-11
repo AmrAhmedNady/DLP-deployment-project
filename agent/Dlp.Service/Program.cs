@@ -35,6 +35,11 @@ var agentOptions = new AgentOptions();
 builder.Configuration.GetSection(AgentOptions.SectionName).Bind(agentOptions);
 var paths = new AgentPaths(Options.Create(agentOptions), builder.Environment);
 
+// Directories and ACLs must exist before the container constructs LabelCache and ColumnProtector.
+// A failure here is fatal: the runtime records the unhandled exception in the Application log and
+// service recovery restarts the process.
+DataDirectoryStatus directoryStatus = SecureDirectories.Prepare(paths);
+
 builder.Logging.ClearProviders();
 builder.Logging.AddEventLog(new EventLogSettings { SourceName = "Dlp", LogName = "Application" });
 builder.Logging.AddProvider(new RollingFileLoggerProvider(paths.LogsDirectory));
@@ -45,6 +50,7 @@ if (builder.Environment.IsDevelopment())
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(paths);
+builder.Services.AddSingleton(directoryStatus);
 builder.Services.AddSingleton<AgentState>();
 builder.Services.AddSingleton<IColumnProtector>(sp =>
     ColumnProtector.LoadOrCreate(Path.Combine(sp.GetRequiredService<AgentPaths>().KeysDirectory, "column.key")));

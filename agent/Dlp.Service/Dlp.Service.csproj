@@ -31,9 +31,13 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Dlp.Service.Tests" />
   </ItemGroup>
-  <ItemGroup>
-    <!-- Embedded trust material (roots.json, trust.json, trust.sig) is copied next
-         to the binary. The installer (A12) replaces these with ceremony output. -->
-    <None Include="trust\**\*" CopyToOutputDirectory="PreserveNewest" />
+  <!-- Embedded trust material is read from <bin>\trust\ (roots.json, trust.json, trust.sig).
+       Debug builds link the Spike 5 TEST vectors (manifest v1) so the service boots offline on a
+       developer machine. Release builds embed nothing: the installer (A12) places the ceremony
+       output there, so TEST roots can never ship in a release build. -->
+  <ItemGroup Condition="'$(Configuration)' == 'Debug'">
+    <None Include="..\..\tools\test-vectors\trust\roots.json" Link="trust\roots.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\tools\test-vectors\trust\v1\trust.json" Link="trust\trust.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\tools\test-vectors\trust\v1\trust.sig" Link="trust\trust.sig" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

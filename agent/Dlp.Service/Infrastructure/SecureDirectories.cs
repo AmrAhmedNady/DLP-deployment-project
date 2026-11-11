@@ -3,19 +3,25 @@
 // data under %ProgramData%\Dlp is SYSTEM-only with inheritance from the parent removed. The
 // policy inbox additionally grants Administrators modify rights so a signed bundle can be dropped
 // in during development; its content is always signature-verified.
+// Called from Program.cs before the host is built, because constructing the hosted services
+// resolves LabelCache and ColumnProtector, which create files under these directories. Creating
+// key material before the ACL exists would expose it through the inherited %ProgramData% ACL.
 // Security: ACLs are applied only when the process runs as LocalSystem. A developer running the
-// service in a console would otherwise lock themselves out; this case is logged as a warning.
+// service in a console would otherwise lock themselves out; AgentStartup logs that case.
 
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
-using Microsoft.Extensions.Logging;
 
 namespace Dlp.Service.Infrastructure;
 
+/// <summary>Outcome of <see cref="SecureDirectories.Prepare"/>, reported by AgentStartup.</summary>
+/// <param name="AclsApplied">False when not running as LocalSystem (development console runs).</param>
+public sealed record DataDirectoryStatus(bool AclsApplied);
+
 /// <summary>Creates and secures the agent's data directories.</summary>
 [SupportedOSPlatform("windows")]
-public static partial class SecureDirectories
+public static class SecureDirectories
 {
     /// <summary>True when the current process runs as LocalSystem.</summary>
     public static bool IsLocalSystem
@@ -28,39 +34,39 @@ public static partial class SecureDirectories
     }
 
     /// <summary>
-    /// Creates every data directory and, when running as SYSTEM, applies the protected ACLs.
+    /// Creates every data directory and, when running as SYSTEM, applies the protected ACLs
+    /// before any file is written into them.
     /// </summary>
     /// <param name="paths">Agent paths.</param>
-    /// <param name="logger">Logger for the development-mode warning.</param>
-    public static void Prepare(AgentPaths paths, ILogger logger)
+    /// <returns>Whether ACLs were applied.</returns>
+    public static DataDirectoryStatus Prepare(AgentPaths paths)
     {
         ArgumentNullException.ThrowIfNull(paths);
-        ArgumentNullException.ThrowIfNull(logger);
 
         string[] systemOnly =
         [
             paths.DataRoot, paths.PersistedTrustDirectory, paths.PolicyDirectory,
             paths.KeysDirectory, paths.LogsDirectory,
         ];
+        bool system = IsLocalSystem;
+
+        // The root is secured first so that subdirectories are created under a protected ACL.
         foreach (string directory in systemOnly)
         {
             Directory.CreateDirectory(directory);
+            if (system)
+            {
+                ApplyAcl(directory, adminsCanModify: false);
+            }
         }
 
         Directory.CreateDirectory(paths.PolicyInboxDirectory);
-
-        if (!IsLocalSystem)
+        if (system)
         {
-            LogNotSystem(logger, paths.DataRoot);
-            return;
+            ApplyAcl(paths.PolicyInboxDirectory, adminsCanModify: true);
         }
 
-        foreach (string directory in systemOnly)
-        {
-            ApplyAcl(directory, adminsCanModify: false);
-        }
-
-        ApplyAcl(paths.PolicyInboxDirectory, adminsCanModify: true);
+        return new DataDirectoryStatus(system);
     }
 
     /// <summary>
@@ -89,8 +95,4 @@ public static partial class SecureDirectories
 
         new DirectoryInfo(directory).SetAccessControl(security);
     }
-
-    [LoggerMessage(EventId = EventIds.NotRunningAsSystem, Level = LogLevel.Warning,
-        Message = "Not running as LocalSystem: data directory ACLs were not applied to {DataRoot} (development mode only).")]
-    private static partial void LogNotSystem(ILogger logger, string dataRoot);
 }
