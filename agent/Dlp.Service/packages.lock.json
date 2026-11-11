@@ -389,6 +389,13 @@
       "dlp.trust": {
         "type": "Project"
       },
+      "dlp.worker": {
+        "type": "Project",
+        "dependencies": {
+          "Dlp.Contracts": "[0.1.0, )",
+          "Dlp.Detection": "[0.1.0, )"
+        }
+      },
       "DocumentFormat.OpenXml": {
         "type": "CentralTransitive",
         "requested": "[3.3.0, )",

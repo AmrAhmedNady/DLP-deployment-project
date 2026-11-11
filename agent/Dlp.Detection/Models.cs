@@ -134,6 +134,18 @@ public static class ReasonCodes
 
     /// <summary>Parser error; file is left Pending.</summary>
     public const string ParseError = "parse_error";
+
+    /// <summary>File larger than the worker input limit; hashed but not parsed.</summary>
+    public const string SizeLimit = "size_limit";
+
+    /// <summary>Worker exceeded its wall-clock limit and was killed.</summary>
+    public const string ScanTimeout = "scan_timeout";
+
+    /// <summary>Worker hit its memory limit.</summary>
+    public const string ResourceLimit = "resource_limit";
+
+    /// <summary>Worker crashed or returned an invalid result after all retries.</summary>
+    public const string WorkerFailed = "worker_failed";
 }
 
 /// <summary>Well-known detector identifiers used in counts, thresholds and reason codes.</summary>

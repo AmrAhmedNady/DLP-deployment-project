@@ -14,6 +14,8 @@
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
+    <!-- Pointer-based LibraryImport declarations for the worker sandbox (Scanning/Native). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
@@ -27,6 +29,8 @@
     <ProjectReference Include="..\Dlp.Contracts\Dlp.Contracts.csproj" />
     <ProjectReference Include="..\Dlp.Connector\Dlp.Connector.csproj" />
     <ProjectReference Include="..\Dlp.Detection\Dlp.Detection.csproj" />
+    <!-- Builds the worker and places Dlp.Worker.exe and its runtime config next to the service. -->
+    <ProjectReference Include="..\Dlp.Worker\Dlp.Worker.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Dlp.Service.Tests" />

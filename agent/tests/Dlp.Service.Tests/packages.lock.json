@@ -413,6 +413,7 @@
           "Dlp.Contracts": "[0.1.0, )",
           "Dlp.Detection": "[0.1.0, )",
           "Dlp.Trust": "[0.1.0, )",
+          "Dlp.Worker": "[0.1.0, )",
           "Microsoft.Data.Sqlite": "[10.0.15, )",
           "Microsoft.Extensions.Hosting": "[10.0.15, )",
           "Microsoft.Extensions.Hosting.WindowsServices": "[10.0.15, )",
@@ -422,6 +423,13 @@
       },
       "dlp.trust": {
         "type": "Project"
+      },
+      "dlp.worker": {
+        "type": "Project",
+        "dependencies": {
+          "Dlp.Contracts": "[0.1.0, )",
+          "Dlp.Detection": "[0.1.0, )"
+        }
       },
       "DocumentFormat.OpenXml": {
         "type": "CentralTransitive",

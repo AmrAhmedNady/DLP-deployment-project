@@ -30,15 +30,44 @@ restored onto another machine or account (acceptable: the cache is rebuildable).
 
 IMPL 2.1.1 describes one sandboxed parser process. Options: (a) one process per file — strongest
 isolation, ~50-100 ms .NET start-up per file; (b) a pooled worker for N files — faster but a parser
-exploit could observe later files. To be decided and measured in A4 (see HANDOVER).
+exploit could observe later files. **Decided (A4): (a) one process per file.** A compromised parser
+never sees a second file, and the job limits are per process. The cost is one .NET start-up per
+file. The whole sandbox test class (six launches) runs in about one second on the development
+machine, so start-up is well under the per-file budget. A pool can be revisited if initial scans
+are too slow.
 
-## 7. Worker restricted token
+## 7. Worker sandbox: AppContainer instead of a restricted token
 
-The worker needs no file system, network or registry access (file bytes arrive on stdin). Target:
-restricted token (deny-only groups, no privileges), Low integrity, Job object (256 MB, 1 CPU,
-kill-on-close, active process limit 1, UI restrictions). The .NET runtime must still be able to load
-from the install directory under that token; this is the A4 spike. Fallback if the runtime cannot
-start: AppContainer or Low integrity only, recorded here.
+The worker needs no file system, network or registry access (file bytes arrive on stdin). The
+original target was a restricted token at Low integrity. Under LocalSystem this does not work:
+a restricted token derived from SYSTEM either keeps enough groups to reach the network and most
+of the disk, or loses read access to the .NET runtime and `%ProgramFiles%`.
+
+**Decided (A4): AppContainer `Dlp.Worker` with no capabilities**, inside a Job object:
+
+- AppContainer: no network (no `internetClient` capability), no access to user profiles, ProgramData,
+  the agent data directory or the registry beyond what ALL APPLICATION PACKAGES may read. It
+  can still read `%ProgramFiles%` and `%windir%` (runtime and install directory).
+- Job: 256 MB process memory, active process limit 1, CPU hard cap of one core, 60 s user CPU time,
+  every UI restriction, kill on job close, die on unhandled exception. The service also enforces
+  a 60 s wall-clock limit (`TerminateJobObject`).
+- Process attributes: inherited handle list limited to the two pipe ends, child process creation
+  blocked, mitigations (heap terminate, extension points, untrusted fonts, no remote images, no
+  low-label images). Created suspended and resumed only after job assignment.
+- Environment: a minimal block. `DOTNET_GCHeapHardLimit` is set to 75% of the job limit so that
+  managed allocation fails as `OutOfMemoryException` (exit code 3) before the job kills the process.
+
+Launch findings (verified by `SandboxTests`):
+
+- `CreateProcess` with an AppContainer fails with `ERROR_ENVVAR_NOT_FOUND` (203) unless the
+  environment block contains `LOCALAPPDATA`, `TEMP` and `TMP`. Windows redirects them to the
+  container folder.
+- A console subsystem process started with `CREATE_NO_WINDOW` dies with `STATUS_DLL_INIT_FAILED`
+  (0xC0000142) because it must spawn `conhost.exe`, which the job and the child-process policy
+  refuse. The worker is started with `DETACHED_PROCESS`.
+- Installation requirement: the worker binaries must be readable by ALL APPLICATION PACKAGES.
+  `%ProgramFiles%` grants this by inheritance; a custom install directory must grant it
+  explicitly (A12 installer).
 
 ## 14. Toast AppUserModelID
 

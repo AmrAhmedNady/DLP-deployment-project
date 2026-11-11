@@ -1,17 +1,21 @@
 <!--
   File purpose: Dlp.Worker, the sandboxed parser process. Reads one job from
-  stdin, runs the Dlp.Detection pipeline and writes a finding record to stdout.
-  Sandbox launch (JobObject, restricted token) is build step A4.
+  stdin, runs the Dlp.Detection pipeline and writes a finding record to stdout
+  (contracts/worker.proto). Launched by WorkerSandbox in Dlp.Service (A4).
 -->
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <OutputType>Exe</OutputType>
     <RootNamespace>Dlp.Worker</RootNamespace>
     <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <InvariantTimezone>true</InvariantTimezone>
+    <!-- No diagnostics IPC endpoint: the sandboxed process must not create named objects. -->
+    <EnableDiagnostics>false</EnableDiagnostics>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Dlp.Detection\Dlp.Detection.csproj" />
+    <ProjectReference Include="..\Dlp.Contracts\Dlp.Contracts.csproj" />
   </ItemGroup>
 </Project>

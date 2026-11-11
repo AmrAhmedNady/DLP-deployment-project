@@ -42,7 +42,7 @@ Environment notes:
 | A1 Detection library | Done, review defects fixed, 75 tests |
 | A2 Dlp.Trust | Done, 43 tests (shared vectors, chain walk, expiry, hardening, TLS pins) |
 | A3 Service skeleton | Done, "done when" verified by smoke run + 56 tests |
-| A4 Worker sandbox + ScanScheduler | Pending |
+| A4 Worker sandbox + ScanScheduler | Worker + sandbox done (6 integration tests); ScanScheduler in progress |
 | A5 FileMonitor | Pending |
 | A6-A14 | Not started (out of scope of this pass) |
 
@@ -159,9 +159,72 @@ without administrator rights (expected; see 4.6 backoff).
   items 15 (canary brute force, limitation), 16 (encrypted Office), 17 (policy baseline),
   18 (signer removed from manifest). Item numbers are stable.
 
+### 4.10 A4 worker contract and Dlp.Worker
+
+- `agent/contracts/worker.proto`: `WorkerJob` (file name, `today`, canary hashes, Meeza BIN
+  prefixes, thresholds, flagged label or -1, decompression and character budgets, content length)
+  and `WorkerResult` (SHA-256, label, state, detector counts, reasons, file type). Enum values are
+  plain `int32` so the service validates the ranges itself.
+- `Dlp.Contracts/WorkerFraming.cs`: stdin carries a u32le length, the `WorkerJob` and then exactly
+  `content_length` raw bytes. Stdout carries a u32le length and the `WorkerResult`. Bounds: job header
+  2 MiB, result 64 KiB, content 128 MiB. Malformed frames throw `InvalidDataException`.
+- `Dlp.Worker/Program.cs`: reads one job, validates every field (`TryBuildOptions`), runs
+  `DetectionPipeline.Analyze` on a read-only stream, writes one result, exits. Exit codes:
+  0 OK, 3 `OutOfMemoryException`, 4 bad job or protocol error. There is no logging, file access
+  or network code. Diagnostics are off (`EnableDiagnostics=false`) and it uses a
+  non-concurrent workstation GC.
+- `Dlp.Service` references `Dlp.Worker`, so `Dlp.Worker.exe/.dll/.runtimeconfig.json/.deps.json`
+  are deployed next to the service.
+- New reason codes in `Dlp.Detection.ReasonCodes`: `size_limit`, `scan_timeout`, `resource_limit`,
+  `worker_failed` (set by the scheduler, not the detectors).
+
+### 4.11 A4 WorkerSandbox (AppContainer + Job object)
+
+`Scanning/WorkerSandbox.cs` and `Scanning/Native/SandboxNative.cs` (hand-written `LibraryImport`,
+`DefaultDllImportSearchPaths(System32)` for CA5392). One process per file. Per run:
+
+1. Create a job: 256 MB process memory, 1 active process, CPU hard cap of one core, 60 s CPU time,
+   every UI restriction, kill on close, die on unhandled exception.
+2. Create two anonymous pipes. Only their child ends are passed via
+   `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`.
+3. Start `Dlp.Worker.exe` suspended in AppContainer `Dlp.Worker` (no capabilities), with
+   child process creation blocked, the mitigation policy, a minimal environment block and
+   `DETACHED_PROCESS`.
+4. Assign to the job (the process is terminated if that fails), then resume.
+5. A wall-clock timer (60 s) calls `TerminateJobObject`. The job write and result read run
+   concurrently. The process wait is bounded (timeout + 30 s).
+6. Classify: `Completed` (exit 0 plus result), `Timeout` (killed by the timer), `ResourceLimit`
+   (exit 3, or peak memory ≥ 95% of the limit), otherwise `Failed`, with a short detail string
+   such as `exit:0x...` or `launch:<call>:<win32 error>`.
+
+Launch problems found and fixed during the spike (details in validation item 7):
+- Error 203: AppContainer launches need `LOCALAPPDATA`/`TEMP`/`TMP` in the block.
+- 0xC0000142: a console process needs `conhost.exe`, which is forbidden in the job, so the worker
+  uses `DETACHED_PROCESS`.
+
+Tests: `SandboxTests` (6, real worker in the real sandbox):
+- a text file with five NIDs is Confidential;
+- a 64 MB zero zip bomb returns `archive_limit` and Pending;
+- a malformed PDF is not Scanned;
+- a 400 MB single-entry archive with the budget raised ends in `ResourceLimit`;
+- a 50 ms limit gives `Timeout`;
+- a bad job gives `Failed`.
+The fixture grants the container SID read/execute on the test output directory, because a
+user-profile path is not readable by AppContainers (see D4).
+
+Full suite: 75 + 43 + 62 = 180 tests pass.
+
 ## 5. Pending steps
 
-1. A4 worker contract + `Dlp.Worker` + `WorkerSandbox`; A4 `ScanScheduler`.
+1. A4 `ScanScheduler`:
+   - priority queue (connector, then USN, then initial scan), deduplicated by path and bounded,
+     concurrency 1;
+   - file identity (volume serial, file ID, size, last write, USN), cache check, size limit;
+   - flag lookup, thresholds and canaries from `PolicyStore.Effective`;
+   - retry `Failed` twice; `Timeout` and `ResourceLimit` get no retry and go Pending;
+   - validate the untrusted result;
+   - `UpsertFile`, plus a `finding` outbox record when the file is ≥ Confidential or not Scanned;
+   - status fields (queue depth, scanned count).
 2. A5 USN journal monitor, initial scan, removable-media watcher, `dlpctl rescan`.
 
 ## 6. Decisions and options
@@ -171,6 +234,8 @@ without administrator rights (expected; see 4.6 backoff).
 | D1 | Directory creation in `Program.cs` before host build | (a) lazy `ColumnProtector`; (b) ordered hosted service; (c) prepare before build | (c) guarantees ACL before any key/DB file exists, no hidden ordering coupling |
 | D2 | Dev trust material linked from test vectors, Debug only | (a) commit a copy under `Dlp.Service/trust`; (b) link | (b) single source of truth, cannot leak into Release |
 | D3 | No new NuGet packages | - | REV7.2 section 18 library list is closed; Win32 via `LibraryImport` |
+| D4 | Worker sandbox is AppContainer + Job object | (a) restricted token at Low integrity (IMPL target); (b) AppContainer; (c) Low integrity only | Under SYSTEM, (a) either keeps network/disk reach or cannot load the runtime. (b) blocks network and user data while still reading `%ProgramFiles%`. Install directories outside `%ProgramFiles%` must grant ALL APPLICATION PACKAGES read access |
+| D5 | One worker process per file | (a) per file; (b) pooled | A compromised parser never sees a second file; start-up cost is acceptable |
 
 ## 7. Known limitations
 

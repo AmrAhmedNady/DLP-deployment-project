@@ -1,0 +1,42 @@
+// File purpose: Protocol Buffers contract between ScanScheduler (service, SYSTEM) and Dlp.Worker
+// (sandboxed parser, IMPL-DLP-01 2.1.1, build step A4). Transport: the worker's redirected stdin and
+// stdout (anonymous pipes). Framing (WorkerFraming.cs):
+//   stdin : u32le header length | WorkerJob bytes | exactly content_length raw file bytes
+//   stdout: u32le result length | WorkerResult bytes
+// Privacy (REV7.2 section 9): the job carries the file bytes and the bare file name (extension check)
+// only - never the path. The result carries hashes, counts and reason codes only, never content.
+// Security: the worker is assumed compromisable by a hostile document, so the service validates
+// every field of WorkerResult and never trusts the worker's hash.
+
+syntax = "proto3";
+
+package dlp.worker.v1;
+
+option csharp_namespace = "Dlp.Contracts.Worker";
+
+message WorkerJob {
+  string file_name = 1;                 // bare name, used only for the extension check
+  string today = 2;                     // yyyy-MM-dd, reference date for NID validation
+  repeated string canary_sha256 = 3;    // from the effective policy bundle
+  repeated string meeza_bin_prefixes = 4;
+  repeated LabelThreshold thresholds = 5;
+  int32 flagged_label = 6;              // -1 when the hash carries no administrator flag
+  int64 max_decompressed_bytes = 7;
+  int64 max_characters = 8;
+  int64 content_length = 9;             // raw bytes that follow the header frame
+}
+
+message LabelThreshold {
+  int32 label = 1;                      // Dlp.Detection.Label numeric value
+  string detector = 2;
+  int32 minimum = 3;
+}
+
+message WorkerResult {
+  string sha256 = 1;                    // informational; the service uses its own hash
+  int32 label = 2;                      // Dlp.Detection.Label
+  int32 state = 3;                      // Dlp.Detection.ScanState
+  map<string, int32> detector_counts = 4;
+  repeated string reasons = 5;
+  int32 file_type = 6;                  // Dlp.Detection.FileKind
+}
