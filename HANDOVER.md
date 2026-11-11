@@ -1,4 +1,4 @@
-﻿# DLP Endpoint Agent - Developer Handover
+# DLP Endpoint Agent - Developer Handover
 
 Living document, updated with every finished step. Authoritative design: ARCH-DLP-REV7.2 (REV7.2) and
 IMPL-DLP-01 rev 1.1 (IMPL). This file records what is built, how, which options were chosen and why,
