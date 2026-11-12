@@ -354,7 +354,10 @@ Full suite: 75 + 43 + 136 = 254 tests pass, build has 0 warnings.
 
 ## 5. Pending steps
 
-1. Verify on an elevated test VM, running as LocalSystem via `sc create` or PsExec:
+1. Verify on an elevated test VM with `tools/verify/Verify-A5.ps1`. The script installs the Debug
+   build as a LocalSystem service under `%ProgramFiles%\DlpTest`, checks everything below
+   through `dlpctl status` and Event Log IDs, prints a PASS/FAIL table, and exits 1 on any
+   failure. Remove the installation afterwards with `-Cleanup`. It checks:
    - live journal following: modify a file, then it is queued within about 3 s;
    - checkpoint and replay across a restart;
    - journal reset (`fsutil usn deletejournal`) triggers a rescan;
