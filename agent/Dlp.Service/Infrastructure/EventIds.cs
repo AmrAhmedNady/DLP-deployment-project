@@ -80,6 +80,9 @@ public static class EventIds
     /// <summary>Initial scan failed; it is retried on the next request.</summary>
     public const int InitialScanFailed = 1602;
 
+    /// <summary>Debug verification build: initial scans of fixed volumes are limited to configured directories.</summary>
+    public const int InitialScanLimited = 1603;
+
     /// <summary>A fixed volume's change journal cannot be opened.</summary>
     public const int MonitorVolumeUnavailable = 1610;
 

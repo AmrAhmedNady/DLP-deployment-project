@@ -26,7 +26,13 @@
   Also delete and recreate the C: journal and expect event 1612 plus a rescan.
 
 .PARAMETER InitialScanTimeoutMinutes
-  How long to wait for the first full walk of C: to finish (default 120).
+  How long to wait for the first full walk of C: to finish (default 120; 10 with -Quick).
+
+.PARAMETER Quick
+  Limit initial scans and rescans of fixed volumes to the test folder (Debug builds only, through
+  the service setting Dlp:VerificationScanRoots and event 1603). Live journal monitoring of the
+  whole C: volume is unchanged; only the inventory of existing files is skipped. Run once without
+  -Quick before release to measure the full walk.
 
 .PARAMETER Cleanup
   Only remove the test service, install directory, data directory and test folder.
@@ -34,6 +40,10 @@
 .EXAMPLE
   # From an elevated PowerShell on the VM, after `dotnet build agent\Dlp.Agent.slnx`:
   powershell -ExecutionPolicy Bypass -File tools\verify\Verify-A5.ps1 -UsbDrive E: -IncludeJournalReset
+
+.EXAMPLE
+  # Same checks in a few minutes, without inventorying the whole C: drive:
+  powershell -ExecutionPolicy Bypass -File tools\verify\Verify-A5.ps1 -Quick -IncludeJournalReset
 #>
 [CmdletBinding()]
 param(
@@ -41,6 +51,7 @@ param(
     [string]$UsbDrive,
     [switch]$IncludeJournalReset,
     [int]$InitialScanTimeoutMinutes = 120,
+    [switch]$Quick,
     [switch]$Cleanup
 )
 
@@ -49,6 +60,7 @@ $ErrorActionPreference = 'Stop'
 
 # $PSScriptRoot is not available in param() defaults on Windows PowerShell 5.1.
 if (-not $Repo) { $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path }
+if ($Quick -and -not $PSBoundParameters.ContainsKey('InitialScanTimeoutMinutes')) { $InitialScanTimeoutMinutes = 10 }
 
 $ServiceName = 'DlpService'
 $InstallDir = Join-Path $env:ProgramFiles 'DlpTest'
@@ -135,6 +147,11 @@ New-Item -ItemType Directory -Path $InstallDir, $CtlDir, $TestDir -Force | Out-N
 Copy-Item "$serviceBin\*" $InstallDir -Recurse -Force
 Copy-Item "$ctlBin\*" $CtlDir -Recurse -Force
 New-Service -Name $ServiceName -BinaryPathName "`"$InstallDir\Dlp.Service.exe`"" -StartupType Manual -DisplayName 'DLP Agent (A5 test)' | Out-Null
+if ($Quick) {
+    # Service-scoped environment (removed with the service): read as configuration Dlp:VerificationScanRoots.
+    New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName" -Name Environment -PropertyType MultiString `
+        -Value @("Dlp__VerificationScanRoots__0=$TestDir") -Force | Out-Null
+}
 $started = Get-Date
 Start-Dlp
 $status = Get-Status
@@ -144,8 +161,11 @@ Add-Result 'Service running as LocalSystem' ((Get-CimInstance Win32_Service -Fil
 Add-Result 'C: change journal followed' ($status.Journal -match 'C:\\') "journal volumes: [$($status.Journal)]"
 Add-Result 'No journal-unavailable event (1610)' ((Get-DlpEvents @(1610) $started).Count -eq 0) ''
 Add-Result 'Initial scan started (1600)' (Wait-Until { (Get-DlpEvents @(1600) $started).Count -gt 0 } 60) ''
+if ($Quick) {
+    Add-Result 'Quick mode: walk limited to the test folder (1603)' ((Get-DlpEvents @(1603) $started).Count -gt 0) ''
+}
 
-Write-Step "Wait for the first full walk of C: (up to $InitialScanTimeoutMinutes min)"
+Write-Step "Wait for the initial walk to finish (up to $InitialScanTimeoutMinutes min)"
 $idle = Wait-Idle ($InitialScanTimeoutMinutes * 60)
 Add-Result 'Initial scan finished (1601) and queue drained' ($idle -and (Get-DlpEvents @(1601) $started).Count -gt 0) ''
 if (-not $idle) { throw 'Initial scan did not finish in time; rerun with a larger -InitialScanTimeoutMinutes.' }

@@ -276,6 +276,20 @@ public sealed class MonitoringTests : IDisposable
         Assert.Equal("pending", _env.Cache.GetState("initial:C"));
     }
 
+    [Fact]
+    public void WalkLimits_ReplaceFixedVolumesOnly()
+    {
+        string limit = Tree("limit");
+        string volume = Path.GetPathRoot(limit)!;
+        var volumes = new FakeVolumes(new VolumeInfo(volume, false, true), new VolumeInfo(@"Z:\", true, false));
+        var limited = new InitialScanner(new ScanQueue(), new ScanExclusions([]), volumes, _env.Cache,
+            new AgentState(_env.Time), NullLogger<InitialScanner>.Instance, [limit + @"\", Path.Combine(limit, "missing")]);
+
+        Assert.Equal([limit], limited.RootsToWalk(volume));
+        Assert.Equal([@"Z:\"], limited.RootsToWalk(@"Z:\"));
+        Assert.Equal([volume], Scanner(new ScanQueue(), new ScanExclusions([]), volumes).RootsToWalk(volume));
+    }
+
     // RemovableMediaWatcher
 
     [Fact]

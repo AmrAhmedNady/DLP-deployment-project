@@ -71,7 +71,15 @@ builder.Services.AddSingleton(new ScanSchedulerOptions());
 builder.Services.AddSingleton<ScanScheduler>();
 builder.Services.AddSingleton(sp => new ScanExclusions(sp.GetRequiredService<AgentPaths>()));
 builder.Services.AddSingleton<IVolumeCatalog, SystemVolumeCatalog>();
-builder.Services.AddSingleton<InitialScanner>();
+#if DEBUG
+IList<string>? walkLimits = agentOptions.VerificationScanRoots;
+#else
+IList<string>? walkLimits = null;
+#endif
+builder.Services.AddSingleton(sp => new InitialScanner(
+    sp.GetRequiredService<ScanQueue>(), sp.GetRequiredService<ScanExclusions>(), sp.GetRequiredService<IVolumeCatalog>(),
+    sp.GetRequiredService<LabelCache>(), sp.GetRequiredService<AgentState>(), sp.GetRequiredService<ILogger<InitialScanner>>(),
+    walkLimits));
 builder.Services.AddSingleton<FileMonitor>();
 builder.Services.AddSingleton<RemovableMediaWatcher>();
 

@@ -350,7 +350,16 @@ Smoke run (Development, not elevated):
 - the worker fails with `0x80008085` (see L8) and files end Pending + `worker_failed`, which is
   the fail-safe path.
 
-Full suite: 75 + 43 + 136 = 254 tests pass, build has 0 warnings.
+Full suite: 75 + 43 + 137 = 255 tests pass, build has 0 warnings.
+
+Verification-only walk limit (2026-11-17, D9): Debug builds read `Dlp:VerificationScanRoots`
+(a list of directories). When set, initial scans and rescans of a fixed volume walk only the
+listed directories on it, and event 1603 is logged at start. Removable volumes and live journal
+monitoring are unaffected. The setting and its code path are compiled out of Release builds
+(`#if DEBUG`), so a production agent cannot be told to skip its inventory. Test:
+`WalkLimits_ReplaceFixedVolumesOnly`. On the dev machine, rebuilding re-triggered L1 (Smart App
+Control blocked the new `Dlp.Detection.dll`); the 36 monitoring tests passed, and the full suite
+is re-run on the VM.
 
 ## 5. Pending steps
 
@@ -359,13 +368,16 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 | Part | Result | Date |
 |---|---|---|
 | 1. Build and unit tests on the VM | PASS: build 0 warnings; 254/254 tests (75 + 43 + 136), including the real AppContainer worker in `SandboxTests` | 2026-11-17 |
-| 2. `Verify-A5.ps1` (elevated) | Pending | |
+| 2. `Verify-A5.ps1 -Quick` (elevated) | Pending | |
+| 2b. `Verify-A5.ps1` full walk (before release) | Pending | |
 | 3. Manual checks (Process Explorer, logs, ACLs, symlink) | Pending | |
 
 1. Verify on an elevated test VM with `tools/verify/Verify-A5.ps1`. The script installs the Debug
    build as a LocalSystem service under `%ProgramFiles%\DlpTest`, checks everything below
    through `dlpctl status` and Event Log IDs, prints a PASS/FAIL table, and exits 1 on any
-   failure. Remove the installation afterwards with `-Cleanup`. It checks:
+   failure. Remove the installation afterwards with `-Cleanup`. `-Quick` limits the initial
+   walk to the test folder (D9), so a run takes minutes instead of hours; run once without it
+   before release to measure the full inventory. It checks:
    - live journal following: modify a file, then it is queued within about 3 s;
    - checkpoint and replay across a restart;
    - journal reset (`fsutil usn deletejournal`) triggers a rescan;
@@ -387,6 +399,7 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 | D6 | Every lost-event path falls back to a volume rescan | (a) ignore; (b) full re-read of the journal; (c) rescan | (c) is always correct, and the cache makes it cheap; (b) is impossible once the journal has wrapped |
 | D7 | Journal checkpoint only when idle | (a) after every read; (b) only when idle | (a) loses queued but unscanned changes on restart; (b) replays them, and replays are answered from the cache |
 | D8 | Removable media via FileSystemWatcher | (a) USN where NTFS; (b) watcher for all removable | Most USB media are FAT/exFAT without a journal; one code path for all removable media |
+| D9 | Fast VM verification via a Debug-only walk limit | (a) always wait for the full walk; (b) a config option in all builds; (c) Debug-only option | (a) costs hours per run; (b) would let a local admin silently narrow production scanning; (c) keeps Release behaviour fixed and is visible as event 1603 |
 
 ## 7. Known limitations
 

@@ -24,6 +24,15 @@ public sealed class AgentOptions
 
     /// <summary>Days after which cache entries for files not seen are pruned (REV7.2 4.3: 90).</summary>
     public int CacheRetentionDays { get; set; } = 90;
+
+#if DEBUG
+    /// <summary>
+    /// Debug builds only (tools/verify): directories that replace the initial walk of the fixed
+    /// volume they are on, so a test VM does not inventory the whole disk. Change-journal
+    /// monitoring is unaffected. Release builds do not have this setting.
+    /// </summary>
+    public IList<string> VerificationScanRoots { get; } = new List<string>();
+#endif
 }
 
 /// <summary>Resolved absolute paths.</summary>

@@ -9,6 +9,8 @@
 // Security and impact: the walk runs on its own thread in THREAD_MODE_BACKGROUND_BEGIN (low CPU
 // and I/O priority), does not traverse reparse points (no junction loops, no redirection) and
 // skips offline/cloud-only files and the exclusions.
+// Debug builds can limit fixed-volume walks to configured directories (Dlp:VerificationScanRoots,
+// event 1603) for VM verification; Release builds always walk whole volumes.
 
 using Dlp.Service.Cache;
 using Dlp.Service.Hosting;
@@ -41,6 +43,7 @@ public sealed partial class InitialScanner : BackgroundService
     private readonly Queue<string> _requests = new();
     private readonly HashSet<string> _requested = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _signal = new(0);
+    private readonly string[] _walkLimits;
     private long _enumerated;
     private volatile string? _active;
 
@@ -51,8 +54,12 @@ public sealed partial class InitialScanner : BackgroundService
     /// <param name="cache">Cache (state table records completed volumes).</param>
     /// <param name="state">Readiness state.</param>
     /// <param name="logger">Logger.</param>
+    /// <param name="walkLimits">
+    /// Debug verification builds only: directories walked instead of the fixed volume they are on.
+    /// Null or empty in production.
+    /// </param>
     public InitialScanner(ScanQueue queue, ScanExclusions exclusions, IVolumeCatalog volumes, LabelCache cache,
-        AgentState state, ILogger<InitialScanner> logger)
+        AgentState state, ILogger<InitialScanner> logger, IEnumerable<string>? walkLimits = null)
     {
         _queue = queue;
         _exclusions = exclusions;
@@ -60,6 +67,10 @@ public sealed partial class InitialScanner : BackgroundService
         _cache = cache;
         _state = state;
         _logger = logger;
+        _walkLimits = [.. (walkLimits ?? [])
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Select(p => Path.TrimEndingDirectorySeparator(Path.GetFullPath(p)))
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
     }
 
     /// <summary>Files queued since start.</summary>
@@ -110,6 +121,25 @@ public sealed partial class InitialScanner : BackgroundService
         }
 
         return roots;
+    }
+
+    /// <summary>
+    /// Directories walked for a requested root: the root itself, or, when walk limits are
+    /// configured and the root is a fixed volume, only the existing limit directories on it.
+    /// </summary>
+    /// <param name="root">Requested root.</param>
+    /// <returns>Directories to walk.</returns>
+    public IReadOnlyList<string> RootsToWalk(string root)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(root);
+        if (_walkLimits.Length == 0
+            || !_volumes.GetVolumes().Any(v => !v.Removable && string.Equals(v.Root, root, StringComparison.OrdinalIgnoreCase)))
+        {
+            return [root];
+        }
+
+        return [.. _walkLimits.Where(limit =>
+            string.Equals(Path.GetPathRoot(limit), root, StringComparison.OrdinalIgnoreCase) && Directory.Exists(limit))];
     }
 
     /// <summary>Walks one root synchronously on the calling thread (the service uses a dedicated thread).</summary>
@@ -171,6 +201,11 @@ public sealed partial class InitialScanner : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await _state.Ready.WaitAsync(stoppingToken).ConfigureAwait(false);
+        if (_walkLimits.Length > 0)
+        {
+            LogWalkLimited(_logger, _walkLimits.Length);
+        }
+
         foreach (VolumeInfo volume in _volumes.GetVolumes().Where(v => !v.Removable))
         {
             if (_cache.GetState(StateKey(volume.Root)) != DoneValue)
@@ -253,7 +288,15 @@ public sealed partial class InitialScanner : BackgroundService
         bool background = UsnNative.SetThreadPriority(UsnNative.GetCurrentThread(), UsnNative.ThreadModeBackgroundBegin);
         try
         {
-            return Walk(root, cancellationToken);
+            foreach (string directory in RootsToWalk(root))
+            {
+                if (!Walk(directory, cancellationToken))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
         finally
         {
@@ -289,4 +332,8 @@ public sealed partial class InitialScanner : BackgroundService
 
     [LoggerMessage(EventId = EventIds.InitialScanFailed, Level = LogLevel.Warning, Message = "initial scan failed ({ErrorType})")]
     private static partial void LogWalkFailed(ILogger logger, string errorType);
+
+    [LoggerMessage(EventId = EventIds.InitialScanLimited, Level = LogLevel.Warning,
+        Message = "verification build: initial scans of fixed volumes are limited to {Count} configured directories")]
+    private static partial void LogWalkLimited(ILogger logger, int count);
 }
