@@ -4,7 +4,7 @@ Living document, updated with every finished step. Authoritative design: ARCH-DL
 IMPL-DLP-01 rev 1.1 (IMPL). This file records what is built, how, which options were chosen and why,
 and what is still pending.
 
-Last updated: 2026-11-11 (A1-A5 complete; elevated VM verification and A6 next)
+Last updated: 2026-11-17 (A1-A5 complete; VM part 1 passed, elevated VM verification and A6 next)
 
 ## 1. Repository and scope
 
@@ -353,6 +353,14 @@ Smoke run (Development, not elevated):
 Full suite: 75 + 43 + 136 = 254 tests pass, build has 0 warnings.
 
 ## 5. Pending steps
+
+VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.404):
+
+| Part | Result | Date |
+|---|---|---|
+| 1. Build and unit tests on the VM | PASS: build 0 warnings; 254/254 tests (75 + 43 + 136), including the real AppContainer worker in `SandboxTests` | 2026-11-17 |
+| 2. `Verify-A5.ps1` (elevated) | Pending | |
+| 3. Manual checks (Process Explorer, logs, ACLs, symlink) | Pending | |
 
 1. Verify on an elevated test VM with `tools/verify/Verify-A5.ps1`. The script installs the Debug
    build as a LocalSystem service under `%ProgramFiles%\DlpTest`, checks everything below
