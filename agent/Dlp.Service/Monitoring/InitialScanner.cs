@@ -248,14 +248,14 @@ public sealed partial class InitialScanner : BackgroundService
             _active = root;
             try
             {
-                LogWalkStarted(_logger);
+                LogWalkStarted(_logger, char.ToUpperInvariant(root[0]));
                 bool completed = await Task.Factory.StartNew(
                     () => WalkInBackgroundMode(root, stoppingToken), stoppingToken, TaskCreationOptions.LongRunning, TaskScheduler.Default)
                     .ConfigureAwait(false);
                 if (completed)
                 {
                     WalkCompleted(root);
-                    LogWalkCompleted(_logger, Enumerated);
+                    LogWalkCompleted(_logger, char.ToUpperInvariant(root[0]), Enumerated);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
@@ -380,12 +380,12 @@ public sealed partial class InitialScanner : BackgroundService
         return true;
     }
 
-    [LoggerMessage(EventId = EventIds.InitialScanStarted, Level = LogLevel.Information, Message = "initial scan of a volume started")]
-    private static partial void LogWalkStarted(ILogger logger);
+    [LoggerMessage(EventId = EventIds.InitialScanStarted, Level = LogLevel.Information, Message = "initial scan of volume {Letter}: started")]
+    private static partial void LogWalkStarted(ILogger logger, char letter);
 
     [LoggerMessage(EventId = EventIds.InitialScanCompleted, Level = LogLevel.Information,
-        Message = "initial scan of a volume completed ({Enumerated} files queued since start)")]
-    private static partial void LogWalkCompleted(ILogger logger, long enumerated);
+        Message = "initial scan of volume {Letter}: completed ({Enumerated} files queued since start)")]
+    private static partial void LogWalkCompleted(ILogger logger, char letter, long enumerated);
 
     [LoggerMessage(EventId = EventIds.InitialScanFailed, Level = LogLevel.Warning, Message = "initial scan failed ({ErrorType})")]
     private static partial void LogWalkFailed(ILogger logger, string errorType);

@@ -162,6 +162,12 @@ function Get-DlpEvents([int[]]$ids, [datetime]$since) {
     , $events
 }
 
+# Initial-scan events (1600 started, 1601 completed) for volume C: only; removable drives have their own.
+function Get-WalkEvents([int]$id, [datetime]$since) {
+    $events = Get-DlpEvents @($id) $since
+    , @($events | Where-Object { $_.Message -match 'volume C:' })
+}
+
 function Start-Dlp {
     Start-Service $ServiceName
     $ok = Wait-Until { (Get-Status).Outbox -ge 0 } 60
@@ -201,7 +207,7 @@ Write-Host $status.Raw
 Add-Result 'Service running as LocalSystem' ((Get-CimInstance Win32_Service -Filter "Name='$ServiceName'").StartName -eq 'LocalSystem') ''
 Add-Result 'C: change journal followed' ($status.Journal -match 'C:\\') "journal volumes: [$($status.Journal)]"
 Add-Result 'No journal-unavailable event (1610)' ((Get-DlpEvents @(1610) $started).Count -eq 0) ''
-Add-Result 'Initial scan started (1600)' (Wait-Until { (Get-DlpEvents @(1600) $started).Count -gt 0 } 60) ''
+Add-Result 'Initial scan started (1600)' (Wait-Until { (Get-WalkEvents 1600 $started).Count -gt 0 } 60) ''
 if ($Quick) {
     Add-Result 'Quick mode: walk limited to the test folder (1603)' ((Get-DlpEvents @(1603) $started).Count -gt 0) ''
 }
@@ -210,7 +216,7 @@ Write-Step "Initial inventory: wait until every queued file is scanned (up to $I
 $idle = Wait-Idle ($InitialScanTimeoutMinutes * 60)
 $minutes = [math]::Round(((Get-Date) - $started).TotalMinutes, 1)
 $status = Get-Status
-Add-Result 'Initial scan finished (1601) and queue drained' ($idle -and (Get-DlpEvents @(1601) $started).Count -gt 0) `
+Add-Result 'Initial scan finished (1601) and queue drained' ($idle -and (Get-WalkEvents 1601 $started).Count -gt 0) `
     "$minutes min; walked $($status.Walked), scanned $($status.Scanned), cached $($status.Cached), files $($status.Files), outbox $($status.Outbox)"
 if (-not $idle) { throw 'Initial scan did not finish in time; rerun with a larger -InitialScanTimeoutMinutes.' }
 $failures = Get-DlpEvents @(1501) $started
@@ -254,7 +260,7 @@ $restarted = Get-Date
 Start-Dlp
 Add-Result 'Offline change labelled after restart' (Wait-Until { Test-Labelled $file } 60) (Format-Entry $file)
 Add-Result 'No rescan needed on a clean restart (no 1612)' ((Get-DlpEvents @(1612) $restarted).Count -eq 0) ''
-Add-Result 'Completed inventory is not repeated after restart (no 1600)' ((Get-DlpEvents @(1600) $restarted).Count -eq 0) ''
+Add-Result 'Completed inventory is not repeated after restart (no 1600)' ((Get-WalkEvents 1600 $restarted).Count -eq 0) ''
 
 Write-Step 'dlpctl rescan: unchanged files are answered from the cache'
 Wait-Idle 120 | Out-Null
@@ -262,7 +268,7 @@ $before = Get-Status
 $rescanAt = Get-Date
 $rescan = & (Join-Path $CtlDir 'dlpctl.exe') rescan 2>&1 | Out-String
 Add-Result 'dlpctl rescan accepted' ($rescan -match 'rescan queued : .*C:\\') $rescan.Trim()
-Add-Result 'Rescan walk started (1600)' (Wait-Until { (Get-DlpEvents @(1600) $rescanAt).Count -gt 0 } 30) ''
+Add-Result 'Rescan walk started (1600)' (Wait-Until { (Get-WalkEvents 1600 $rescanAt).Count -gt 0 } 30) ''
 $idle = Wait-Idle ($InitialScanTimeoutMinutes * 60)
 $after = Get-Status
 $walked = $after.Walked - $before.Walked
@@ -282,7 +288,7 @@ if ($IncludeJournalReset) {
     $resetAt = Get-Date
     Start-Dlp
     Add-Result 'Journal reset detected (1612)' (Wait-Until { (Get-DlpEvents @(1612) $resetAt).Count -gt 0 } 60) ''
-    Add-Result 'Volume rescan started (1600)' (Wait-Until { (Get-DlpEvents @(1600) $resetAt).Count -gt 0 } 60) ''
+    Add-Result 'Volume rescan started (1600)' (Wait-Until { (Get-WalkEvents 1600 $resetAt).Count -gt 0 } 60) ''
     Wait-Idle ($InitialScanTimeoutMinutes * 60) | Out-Null
     Add-Content -Path $file -Value 'National ID: 29001011234567'
     Add-Result 'Monitoring resumes on the new journal' (Wait-Until { Test-Labelled $file } 30) (Format-Entry $file)

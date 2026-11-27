@@ -1,7 +1,7 @@
 // Dlp.Service / Scanning/Native/SandboxNative.cs
 // Purpose: Win32 declarations used by WorkerSandbox: Job objects, process creation with an
 // extended attribute list (AppContainer, inherited-handle allow list, child-process and mitigation
-// policies) and AppContainer profiles. Hand-written LibraryImport declarations only (REV7.2 section
+// policies), AppContainer profiles and the worker's private window station and desktop. Hand-written LibraryImport declarations only (REV7.2 section
 // 18 allows no extra interop packages). Structure layouts follow the Windows SDK headers for x64
 // and ARM64; nint/nuint fields keep them pointer-size correct.
 
@@ -116,6 +116,14 @@ internal struct ProcessInformation
 }
 
 [StructLayout(LayoutKind.Sequential)]
+internal struct SecurityAttributes
+{
+    public int Length;
+    public nint SecurityDescriptor;
+    public int InheritHandle;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal struct SecurityCapabilities
 {
     public nint AppContainerSid;
@@ -176,6 +184,12 @@ internal static partial class SandboxNative
 
     public const uint WaitObject0 = 0;
     public const int HResultAlreadyExists = unchecked((int)0x800700B7);
+
+    /// <summary>CWF_CREATE_ONLY: fail instead of opening a window station that already exists.</summary>
+    public const uint CreateWindowStationCreateOnly = 0x1;
+    public const uint WindowStationAllAccess = 0x37F;
+    public const uint GenericAll = 0x1000_0000;
+    public const uint SddlRevision1 = 1;
 
     [LibraryImport("kernel32.dll", EntryPoint = "CreateJobObjectW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     public static partial SafeJobHandle CreateJobObject(nint jobAttributes, string? name);
@@ -246,4 +260,34 @@ internal static partial class SandboxNative
 
     [LibraryImport("advapi32.dll")]
     public static partial nint FreeSid(nint sid);
+
+    [LibraryImport("advapi32.dll", EntryPoint = "ConvertStringSecurityDescriptorToSecurityDescriptorW", SetLastError = true,
+        StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool ConvertStringSecurityDescriptor(string sddl, uint revision, out nint securityDescriptor, nint size);
+
+    [LibraryImport("kernel32.dll")]
+    public static partial nint LocalFree(nint memory);
+
+    [LibraryImport("user32.dll", EntryPoint = "CreateWindowStationW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    public static unsafe partial nint CreateWindowStation(string name, uint flags, uint desiredAccess, SecurityAttributes* attributes);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    public static partial nint GetProcessWindowStation();
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetProcessWindowStation(nint station);
+
+    [LibraryImport("user32.dll", EntryPoint = "CreateDesktopW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    public static unsafe partial nint CreateDesktop(string name, nint device, nint deviceMode, uint flags, uint desiredAccess,
+        SecurityAttributes* attributes);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool CloseDesktop(nint desktop);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool CloseWindowStation(nint station);
 }
