@@ -387,6 +387,28 @@ Fixes from VM full-walk run 2 (2026-11-27):
 
 Full suite: 75 + 43 + 141 = 259 tests pass (dev machine), Debug and Release builds 0 warnings.
 
+Fixes from the VM quick run (2026-11-27, commit `4adcc8b`):
+
+- **Bug: every worker failed under the service (`exit:0xC0000142`, STATUS_DLL_INIT_FAILED).**
+  A process inherits its creator's window station and desktop. The service runs in session 0
+  on `Service-0x0-3e7$\Default`, which the AppContainer token cannot open, so user32
+  initialisation in the worker failed before `Main`. `SandboxTests` passed because an
+  interactive admin's `WinSta0\Default` is reachable. Fix (D11): `WorkerSandbox` creates a
+  private window station `DlpWorker-<random>` with one desktop `Default`, owner full control,
+  the AppContainer SID read/execute on the station and read/write/execute on the desktop, both
+  Low-integrity labelled; `STARTUPINFO.lpDesktop` points the worker at it. The handles live as
+  long as the sandbox. `CreateDesktop` works on the current window station, so the service
+  switches to the new station briefly under a lock and restores it. `SandboxTests` exercise the
+  new desktop. To verify on the VM: worker failures near 0 in `dlpctl status`.
+- **False FAIL "completed inventory is not repeated after restart (no 1600)".** The 1600 was the
+  inventory of the removable `E:` drive, which is expected on every start (removable media are
+  inventoried on arrival, D8). Events 1600/1601 now name the volume ("initial scan of volume C:
+  started"), and the script checks only the `C:` events.
+- The labelling checks failed in that run only because the workers failed (files stayed
+  Internal/Pending); no separate fix.
+
+On the dev machine the rebuild re-triggered L1, so tests run on the VM; both builds 0 warnings.
+
 ## 5. Pending steps
 
 VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.404):
@@ -395,8 +417,8 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 |---|---|---|
 | 1. Build and unit tests on the VM | PASS: build 0 warnings; 254/254 tests (75 + 43 + 136), including the real AppContainer worker in `SandboxTests` | 2026-11-17 |
 | 1b. Same, elevated, at commit `2bdac71` | PASS: Debug build 0 warnings; 255/255 tests (75 + 43 + 137). Elevated, so `SymbolicLink_IsSkipped` really created a link (L4 verified). Offline restore fails with NU1900 (audit data unreachable, warnings are errors); fixed by restoring network, `-p:NuGetAudit=false` is the offline-only fallback | 2026-11-27 |
-| 2. `Verify-A5.ps1 -Quick` (elevated) | Pending | |
-| 2b. `Verify-A5.ps1` full walk (before release) | Run 1 aborted after the first checks (service LocalSystem PASS, journal C: PASS): a script bug, `.Count` on an empty event result under PowerShell 5.1 strict mode; fixed in `cef62a6`. Run 2 invalid: leftover data from run 1 (the wipe failed on the SYSTEM-only directory), so the initial scan was skipped as "done"; it exposed the early-done bug and a false exclusions FAIL (outbox noise). All fixed, see section 4.13 notes. **Open:** under the LocalSystem service every scanned file so far was a worker failure (71 scanned, 71 failures), although the same worker passes `SandboxTests` as an elevated user; the 1501 event details are needed. The script now fails when worker failures exceed 10% of scans. Rerun pending | 2026-11-27 |
+| 2. `Verify-A5.ps1 -Quick` (elevated) | Run 1 FAIL: workers could not start under the service (`0xC0000142`), so labelling checks failed; plus a false FAIL from the E: removable inventory event. Both fixed in `4adcc8b` (section 4.13). Rerun pending | 2026-11-27 |
+| 2b. `Verify-A5.ps1` full walk (before release) | Run 1 aborted after the first checks (service LocalSystem PASS, journal C: PASS): a script bug, `.Count` on an empty event result under PowerShell 5.1 strict mode; fixed in `cef62a6`. Run 2 invalid: leftover data from run 1 (the wipe failed on the SYSTEM-only directory), so the initial scan was skipped as "done"; it exposed the early-done bug and a false exclusions FAIL (outbox noise). All fixed, see section 4.13 notes. Under the LocalSystem service every scanned file was a worker failure (71 of 71); root cause `0xC0000142`, fixed in `4adcc8b` (private worker desktop, D11). The script fails when worker failures exceed 10% of scans. Rerun pending after the quick run passes | 2026-11-27 |
 | 3. Manual checks (Process Explorer, logs, ACLs, symlink) | Pending | |
 
 1. Verify on an elevated test VM with `tools/verify/Verify-A5.ps1`. The script installs the Debug
@@ -428,6 +450,7 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 | D8 | Removable media via FileSystemWatcher | (a) USN where NTFS; (b) watcher for all removable | Most USB media are FAT/exFAT without a journal; one code path for all removable media |
 | D10 | Per-file verification through `dlpctl file` | (a) outbox deltas; (b) debug-only hook; (c) read-only admin command in all builds | (a) is moved by background findings; (c) is also useful for support, is admin-only, reads no content and changes nothing (REV7.2 6.5.4 allows read-only diagnostics) |
 | D9 | Fast VM verification via a Debug-only walk limit | (a) always wait for the full walk; (b) a config option in all builds; (c) Debug-only option | (a) costs hours per run; (b) would let a local admin silently narrow production scanning; (c) keeps Release behaviour fixed and is visible as event 1603 |
+| D11 | Workers run on a private window station and desktop | (a) grant the AppContainer access to the service's session-0 desktop; (b) private station and desktop per sandbox | (a) changes a desktop shared by every service in session 0; (b) is the only thing the worker can reach, isolates it from all other windows, and is cleaned up with the sandbox |
 
 ## 7. Known limitations
 
