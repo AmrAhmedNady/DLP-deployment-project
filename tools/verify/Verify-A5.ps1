@@ -111,12 +111,13 @@ function Remove-TestInstall {
 
 function Get-Status {
     $text = & (Join-Path $CtlDir 'dlpctl.exe') status 2>&1 | Out-String
-    $status = [ordered]@{ Raw = $text; Outbox = -1; Files = -1; Queued = -1; Scanned = -1; Cached = -1; Walked = -1
-        Walking = $true; PendingWalks = -1; Journal = ''; Removable = '' }
+    $status = [ordered]@{ Raw = $text; Outbox = -1; Files = -1; Queued = -1; Scanned = -1; Cached = -1; WorkerFailures = -1
+        Walked = -1; Walking = $true; PendingWalks = -1; Journal = ''; Removable = '' }
     if ($text -match 'label cache\s+:\s+(\d+) files, outbox (\d+)') { $status.Files = [long]$Matches[1]; $status.Outbox = [long]$Matches[2] }
     if ($text -match 'scanner\s+:\s+(\d+) queued, (\d+) scanned, (\d+) cached') {
         $status.Queued = [long]$Matches[1]; $status.Scanned = [long]$Matches[2]; $status.Cached = [long]$Matches[3]
     }
+    if ($text -match '(\d+) worker failures') { $status.WorkerFailures = [long]$Matches[1] }
     if ($text -match 'initial scan\s+:\s+(idle|walking [^,]+), (\d+) pending, (\d+) files queued') {
         $status.Walking = $Matches[1] -ne 'idle'; $status.PendingWalks = [int]$Matches[2]; $status.Walked = [long]$Matches[3]
     }
@@ -214,6 +215,14 @@ Add-Result 'Initial scan finished (1601) and queue drained' ($idle -and (Get-Dlp
 if (-not $idle) { throw 'Initial scan did not finish in time; rerun with a larger -InitialScanTimeoutMinutes.' }
 $failures = Get-DlpEvents @(1501) $started
 Add-Result 'Worker ran in the sandbox (no worker launch failures)' (-not ($failures | Where-Object { $_.Message -match '0x80008085|launch:' })) "$($failures.Count) worker warnings total (locked or hostile files may cause some)"
+$healthy = ($Quick -and $status.Scanned -eq 0) -or ($status.Scanned -gt 0 -and $status.WorkerFailures -le 0.1 * $status.Scanned)
+Add-Result 'Most scans succeed (worker failures <= 10% of scanned)' $healthy `
+    "scanned $($status.Scanned), worker failures $($status.WorkerFailures)"
+if ($failures.Count -gt 0) {
+    Write-Host '   Most frequent worker outcomes:'
+    $failures | Group-Object Message | Sort-Object Count -Descending | Select-Object -First 3 |
+        ForEach-Object { Write-Host ("     {0} x {1}" -f $_.Count, $_.Name) }
+}
 
 Write-Step 'Live change: a new Confidential file is queued, scanned and labelled'
 $file = Join-Path $TestDir 'roster.txt'
