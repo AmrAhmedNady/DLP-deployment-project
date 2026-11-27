@@ -370,7 +370,7 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 | 1. Build and unit tests on the VM | PASS: build 0 warnings; 254/254 tests (75 + 43 + 136), including the real AppContainer worker in `SandboxTests` | 2026-11-17 |
 | 1b. Same, elevated, at commit `2bdac71` | PASS: Debug build 0 warnings; 255/255 tests (75 + 43 + 137). Elevated, so `SymbolicLink_IsSkipped` really created a link (L4 verified). Offline restore fails with NU1900 (audit data unreachable, warnings are errors); fixed by restoring network, `-p:NuGetAudit=false` is the offline-only fallback | 2026-11-27 |
 | 2. `Verify-A5.ps1 -Quick` (elevated) | Pending | |
-| 2b. `Verify-A5.ps1` full walk (before release) | Pending | |
+| 2b. `Verify-A5.ps1` full walk (before release) | Run 1 aborted after the first checks (service LocalSystem PASS, journal C: PASS): a script bug, `.Count` on an empty event result under PowerShell 5.1 strict mode; fixed in `cef62a6`. Rerun pending | 2026-11-27 |
 | 3. Manual checks (Process Explorer, logs, ACLs, symlink) | Pending | |
 
 1. Verify on an elevated test VM with `tools/verify/Verify-A5.ps1`. The script installs the Debug
