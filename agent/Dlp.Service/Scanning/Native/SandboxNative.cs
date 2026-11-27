@@ -185,11 +185,21 @@ internal static partial class SandboxNative
     public const uint WaitObject0 = 0;
     public const int HResultAlreadyExists = unchecked((int)0x800700B7);
 
-    /// <summary>CWF_CREATE_ONLY: fail instead of opening a window station that already exists.</summary>
-    public const uint CreateWindowStationCreateOnly = 0x1;
-    public const uint WindowStationAllAccess = 0x37F;
+    /// <summary>READ_CONTROL | WRITE_DAC | WINSTA_CREATEDESKTOP.</summary>
+    public const uint WindowStationGrantAndCreate = 0x0002_0000 | 0x0004_0000 | 0x8;
+
+    /// <summary>
+    /// Window station rights Windows itself grants ALL APPLICATION PACKAGES on WinSta0
+    /// (READ_CONTROL, enumerate, read attributes/clipboard, global atoms, read screen); without
+    /// at least these, user32 initialisation in an AppContainer fails with 0xC0000142.
+    /// </summary>
+    public const uint WindowStationAppContainerAccess = 0x0002_0327;
+
     public const uint GenericAll = 0x1000_0000;
     public const uint SddlRevision1 = 1;
+    public const int UoiName = 2;
+    public const int SeWindowObject = 7;
+    public const uint DaclSecurityInformation = 0x4;
 
     [LibraryImport("kernel32.dll", EntryPoint = "CreateJobObjectW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     public static partial SafeJobHandle CreateJobObject(nint jobAttributes, string? name);
@@ -269,15 +279,26 @@ internal static partial class SandboxNative
     [LibraryImport("kernel32.dll")]
     public static partial nint LocalFree(nint memory);
 
-    [LibraryImport("user32.dll", EntryPoint = "CreateWindowStationW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-    public static unsafe partial nint CreateWindowStation(string name, uint flags, uint desiredAccess, SecurityAttributes* attributes);
-
     [LibraryImport("user32.dll", SetLastError = true)]
     public static partial nint GetProcessWindowStation();
 
-    [LibraryImport("user32.dll", SetLastError = true)]
+    [LibraryImport("user32.dll", EntryPoint = "OpenWindowStationW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    public static partial nint OpenWindowStation(string name, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint desiredAccess);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetUserObjectInformationW", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static partial bool SetProcessWindowStation(nint station);
+    public static unsafe partial bool GetUserObjectInformation(nint userObject, int index, void* info, uint length, out uint needed);
+
+    [LibraryImport("advapi32.dll")]
+    public static partial uint GetSecurityInfo(nint handle, int objectType, uint securityInfo, nint owner, nint group,
+        out nint dacl, nint sacl, out nint securityDescriptor);
+
+    [LibraryImport("advapi32.dll")]
+    public static partial uint SetSecurityInfo(nint handle, int objectType, uint securityInfo, nint owner, nint group,
+        nint dacl, nint sacl);
+
+    [LibraryImport("advapi32.dll")]
+    public static partial uint GetSecurityDescriptorLength(nint securityDescriptor);
 
     [LibraryImport("user32.dll", EntryPoint = "CreateDesktopW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     public static unsafe partial nint CreateDesktop(string name, nint device, nint deviceMode, uint flags, uint desiredAccess,

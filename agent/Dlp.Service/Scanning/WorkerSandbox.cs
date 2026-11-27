@@ -7,8 +7,7 @@
 // the job, then resumed, so no worker code runs outside the job. A wall-clock timer kills the job.
 // Security: only the two pipe handles are inheritable (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), child
 // process creation is forbidden, image-load mitigations are on, the environment block is minimal,
-// the worker runs on a private window station and desktop (no other windows reachable, and the
-// only desktop an AppContainer can open from a session-0 service), and the result frame is
+// the worker runs on a private desktop (no other windows reachable), and the result frame is
 // size-bounded. The caller validates the result content.
 
 using System.ComponentModel;
@@ -17,6 +16,7 @@ using System.IO.Pipes;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using Dlp.Contracts;
@@ -82,11 +82,11 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
     private const uint KilledExitCode = 0xDEAD;
 
     private static readonly Lock WindowStationGate = new();
+    private static readonly SecurityIdentifier AllApplicationPackages = new("S-1-15-2-1");
 
     private readonly WorkerSandboxOptions _options;
     private readonly nint _containerSid;
     private readonly string _environment;
-    private readonly nint _station;
     private readonly nint _desktop;
     private readonly string _desktopPath;
     private bool _disposed;
@@ -103,7 +103,7 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
         _environment = BuildEnvironment(options.MemoryLimitBytes);
         try
         {
-            _desktopPath = CreateWorkerDesktop(ContainerSid, out _station, out _desktop);
+            _desktopPath = CreateWorkerDesktop(ContainerSid, out _desktop);
         }
         catch
         {
@@ -188,7 +188,6 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
         if (!_disposed)
         {
             SandboxNative.CloseDesktop(_desktop);
-            SandboxNative.CloseWindowStation(_station);
             SandboxNative.FreeSid(_containerSid);
             _disposed = true;
         }
@@ -444,70 +443,120 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
     }
 
     /// <summary>
-    /// Creates a private window station with one desktop for the workers. Without it a worker
-    /// inherits the service's session-0 window station, which an AppContainer token cannot open,
-    /// and user32 initialisation fails (STATUS_DLL_INIT_FAILED, 0xC0000142). A private desktop
-    /// also keeps a compromised worker away from every other window. Access: the creating account
-    /// (SYSTEM in production) full control, the AppContainer read/execute on the station and
-    /// read/write/execute on the desktop, both labelled Low integrity so the worker can use them.
+    /// Creates a private desktop for the workers on this process's window station. A worker
+    /// otherwise lands on the service's session-0 desktop, which an AppContainer token cannot
+    /// open, and user32 initialisation fails (STATUS_DLL_INIT_FAILED, 0xC0000142). The private
+    /// desktop also keeps a compromised worker away from every other window. Desktop access: the
+    /// creating account (SYSTEM in production) full control, the AppContainer read/write/execute,
+    /// labelled Low integrity so the worker can use it. Named window stations cannot be created
+    /// outside SYSTEM, so the station is shared and only gets the read access Windows itself
+    /// grants AppContainers on WinSta0 (see <see cref="GrantStationAccess"/>).
     /// </summary>
     /// <param name="container">AppContainer SID.</param>
-    /// <param name="station">Window station handle (kept open for the sandbox's lifetime).</param>
     /// <param name="desktop">Desktop handle (kept open for the sandbox's lifetime).</param>
     /// <returns>"station\desktop" for STARTUPINFO.lpDesktop.</returns>
-    private static unsafe string CreateWorkerDesktop(SecurityIdentifier container, out nint station, out nint desktop)
+    private static unsafe string CreateWorkerDesktop(SecurityIdentifier container, out nint desktop)
     {
-        using WindowsIdentity self = WindowsIdentity.GetCurrent();
-        string owner = self.User!.Value;
-        string stationName = "DlpWorker-" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8));
-        station = CreateWithDescriptor($"D:P(A;;GA;;;{owner})(A;;GRGX;;;{container.Value})S:(ML;;NW;;;LW)",
-            attributes => SandboxNative.CreateWindowStation(stationName, SandboxNative.CreateWindowStationCreateOnly,
-                SandboxNative.WindowStationAllAccess, attributes));
-
+        string stationName = ObjectName(SandboxNative.GetProcessWindowStation());
+        nint station = SandboxNative.OpenWindowStation(stationName, inherit: false, SandboxNative.WindowStationGrantAndCreate);
+        Check(station != 0, "OpenWindowStation");
         try
         {
-            // CreateDesktop creates on the process's current window station, so switch briefly.
             lock (WindowStationGate)
             {
-                nint original = SandboxNative.GetProcessWindowStation();
-                Check(SandboxNative.SetProcessWindowStation(station));
-                try
-                {
-                    desktop = CreateWithDescriptor($"D:P(A;;GA;;;{owner})(A;;GRGWGX;;;{container.Value})S:(ML;;NW;;;LW)",
-                        attributes => SandboxNative.CreateDesktop("Default", 0, 0, 0, SandboxNative.GenericAll, attributes));
-                }
-                finally
-                {
-                    SandboxNative.SetProcessWindowStation(original);
-                }
+                GrantStationAccess(station, container);
             }
+
+            using WindowsIdentity self = WindowsIdentity.GetCurrent();
+            string sddl = $"D:P(A;;GA;;;{self.User!.Value})(A;;GRGWGX;;;{container.Value})S:(ML;;NW;;;LW)";
+            string desktopName = "DlpWorker-" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8));
+            Check(SandboxNative.ConvertStringSecurityDescriptor(sddl, SandboxNative.SddlRevision1, out nint descriptor, 0));
+            try
+            {
+                // CreateDesktop always creates on the calling process's window station.
+                var attributes = new SecurityAttributes { Length = sizeof(SecurityAttributes), SecurityDescriptor = descriptor };
+                desktop = SandboxNative.CreateDesktop(desktopName, 0, 0, 0, SandboxNative.GenericAll, &attributes);
+                Check(desktop != 0, "CreateDesktop");
+            }
+            finally
+            {
+                SandboxNative.LocalFree(descriptor);
+            }
+
+            return stationName + "\\" + desktopName;
         }
-        catch
+        finally
         {
             SandboxNative.CloseWindowStation(station);
-            throw;
         }
-
-        return stationName + "\\Default";
     }
 
-    /// <summary>Calls <paramref name="create"/> with security attributes built from <paramref name="sddl"/>.</summary>
-    /// <param name="sddl">Security descriptor.</param>
-    /// <param name="create">Creator returning a handle or 0.</param>
-    /// <returns>Handle.</returns>
-    private static unsafe nint CreateWithDescriptor(string sddl, CreateWithAttributes create)
+    /// <summary>
+    /// Adds an allow ACE for the AppContainer to the window station unless it or ALL APPLICATION
+    /// PACKAGES (as on WinSta0) is already granted
+    /// <see cref="SandboxNative.WindowStationAppContainerAccess"/>. The ACE lives as long as the
+    /// window station (until reboot) and admits only this AppContainer.
+    /// </summary>
+    /// <param name="station">Station opened with READ_CONTROL and WRITE_DAC.</param>
+    /// <param name="container">AppContainer SID.</param>
+    private static unsafe void GrantStationAccess(nint station, SecurityIdentifier container)
     {
-        Check(SandboxNative.ConvertStringSecurityDescriptor(sddl, SandboxNative.SddlRevision1, out nint descriptor, 0));
+        const int access = unchecked((int)SandboxNative.WindowStationAppContainerAccess);
+        CheckStatus(SandboxNative.GetSecurityInfo(station, SandboxNative.SeWindowObject, SandboxNative.DaclSecurityInformation,
+            0, 0, out _, 0, out nint descriptor), "GetSecurityInfo");
+        RawAcl acl;
         try
         {
-            var attributes = new SecurityAttributes { Length = sizeof(SecurityAttributes), SecurityDescriptor = descriptor };
-            nint handle = create(&attributes);
-            Check(handle != 0, "create window object");
-            return handle;
+            byte[] bytes = new byte[SandboxNative.GetSecurityDescriptorLength(descriptor)];
+            Marshal.Copy(descriptor, bytes, 0, bytes.Length);
+            acl = new RawSecurityDescriptor(bytes, 0).DiscretionaryAcl ?? new RawAcl(RawAcl.AclRevision, 1);
         }
         finally
         {
             SandboxNative.LocalFree(descriptor);
+        }
+
+        foreach (GenericAce ace in acl)
+        {
+            if (ace is CommonAce { AceQualifier: AceQualifier.AccessAllowed, IsInherited: false } allow
+                && (allow.AceFlags & AceFlags.InheritOnly) == 0
+                && (allow.SecurityIdentifier == container || allow.SecurityIdentifier == AllApplicationPackages)
+                && (allow.AccessMask & access) == access)
+            {
+                return;
+            }
+        }
+
+        acl.InsertAce(acl.Count, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, access, container, false, null));
+        byte[] binary = new byte[acl.BinaryLength];
+        acl.GetBinaryForm(binary, 0);
+        fixed (byte* newAcl = binary)
+        {
+            CheckStatus(SandboxNative.SetSecurityInfo(station, SandboxNative.SeWindowObject, SandboxNative.DaclSecurityInformation,
+                0, 0, (nint)newAcl, 0), "SetSecurityInfo");
+        }
+    }
+
+    /// <summary>Name of a window station or desktop.</summary>
+    /// <param name="userObject">Handle.</param>
+    /// <returns>Object name.</returns>
+    private static unsafe string ObjectName(nint userObject)
+    {
+        char* buffer = stackalloc char[256];
+        Check(SandboxNative.GetUserObjectInformation(userObject, SandboxNative.UoiName, buffer, 256 * sizeof(char), out _));
+        return new string(buffer);
+    }
+
+    /// <summary>Throws when a Win32 call that returns its error code failed.</summary>
+    /// <param name="status">Returned error code.</param>
+    /// <param name="call">Call name.</param>
+    private static void CheckStatus(uint status, string call)
+    {
+        if (status != 0)
+        {
+            int error = (int)status;
+            throw new Win32Exception(error, string.Create(CultureInfo.InvariantCulture,
+                $"{call} failed: {new Win32Exception(error).Message} ({error})"));
         }
     }
 
@@ -548,11 +597,11 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
         {
             int error = Marshal.GetLastPInvokeError();
             int end = call.IndexOf('(', StringComparison.Ordinal);
-            throw new Win32Exception(error, end > 0 ? call[..end] : call);
+            string name = end > 0 ? call[..end] : call;
+            throw new Win32Exception(error, string.Create(CultureInfo.InvariantCulture,
+                $"{name} failed: {new Win32Exception(error).Message} ({error})"));
         }
     }
-
-    private unsafe delegate nint CreateWithAttributes(SecurityAttributes* attributes);
 
     /// <summary>Wait handle over a process handle (not owned).</summary>
     private sealed class ProcessWaitHandle : WaitHandle
