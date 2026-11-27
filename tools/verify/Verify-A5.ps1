@@ -118,7 +118,15 @@ function Wait-Idle([int]$timeoutSeconds) {
 }
 
 function Get-DlpEvents([int[]]$ids, [datetime]$since) {
-    @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Dlp'; Id = $ids; StartTime = $since } -ErrorAction SilentlyContinue)
+    # Get-WinEvent throws (not just errors) when the source is not registered yet; the leading
+    # comma keeps an empty or single-item array intact, because .Count on $null fails under strict mode.
+    try {
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Dlp'; Id = $ids; StartTime = $since } -ErrorAction SilentlyContinue)
+    }
+    catch {
+        $events = @()
+    }
+    , $events
 }
 
 function Start-Dlp {
