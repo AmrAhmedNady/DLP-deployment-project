@@ -277,6 +277,32 @@ public sealed class MonitoringTests : IDisposable
     }
 
     [Fact]
+    public void FixedVolume_IsDoneOnlyAfterItsFilesLeaveTheQueue()
+    {
+        var queue = new ScanQueue();
+        var volumes = new FakeVolumes(new VolumeInfo(@"C:\", false, true), new VolumeInfo(@"E:\", true, false));
+        InitialScanner scanner = Scanner(queue, new ScanExclusions([]), volumes);
+        queue.TryEnqueue(@"C:\a.txt", ScanPriority.Initial);
+
+        scanner.WalkCompleted(@"C:\");
+        scanner.WalkCompleted(@"E:\");
+        Assert.Equal(0, scanner.MarkDrainedVolumesDone());
+        Assert.Null(_env.Cache.GetState("initial:C"));
+
+        // A Change-priority path does not hold the volume back.
+        Assert.True(queue.TryDequeue(out _, out _));
+        queue.TryEnqueue(@"C:\b.txt", ScanPriority.Change);
+        Assert.Equal(1, scanner.MarkDrainedVolumesDone());
+        Assert.Equal("done", _env.Cache.GetState("initial:C"));
+        Assert.Null(_env.Cache.GetState("initial:E"));
+
+        // A walk requested again before the drain completes keeps the volume pending.
+        scanner.WalkCompleted(@"C:\");
+        scanner.RequestScan(@"C:\");
+        Assert.Equal(0, scanner.MarkDrainedVolumesDone());
+    }
+
+    [Fact]
     public void WalkLimits_ReplaceFixedVolumesOnly()
     {
         string limit = Tree("limit");

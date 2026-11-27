@@ -7,6 +7,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Dlp.Contracts.Admin;
 using Dlp.Contracts.Worker;
 using Dlp.Detection;
 using Dlp.Service.Cache;
@@ -366,6 +367,50 @@ public sealed class ScanSchedulerTests : IDisposable
         queue.TryEnqueue(@"C:\c", ScanPriority.Connector);
 
         Assert.Equal([@"C:\c", @"C:\b", @"C:\a"], Drain(queue));
+    }
+
+    [Fact]
+    public void Queue_CountsByPriority()
+    {
+        var queue = new ScanQueue();
+        queue.TryEnqueue(@"C:\a", ScanPriority.Initial);
+        queue.TryEnqueue(@"C:\b", ScanPriority.Initial);
+        queue.TryEnqueue(@"C:\b", ScanPriority.Change);
+
+        Assert.Equal(1, queue.CountAt(ScanPriority.Initial));
+        Assert.Equal(1, queue.CountAt(ScanPriority.Change));
+        Assert.Equal(0, queue.CountAt(ScanPriority.Connector));
+    }
+
+    [Fact]
+    public void FileLookup_ReportsNoneCurrentStaleAndMissing()
+    {
+        string path = _env.WriteUserFile("lookup.txt", Encoding.UTF8.GetBytes("v1"));
+        FileResponse none = FileLookup.Describe(_env.Cache, path);
+        Assert.Equal("opened", none.OpenStatus);
+        Assert.Equal("none", none.Entry);
+
+        Assert.Equal(OpenStatus.Opened, ScanFile.TryOpen(path, out ScanFile? file));
+        using (file)
+        {
+            FileIdentity id = file!.Identity;
+            _env.Cache.UpsertFile(new CachedFile
+            {
+                VolumeSerial = id.VolumeSerial, FileId = id.FileId, Size = id.Size, LastWriteUtcTicks = id.LastWriteUtcTicks,
+                Usn = id.Usn, Sha256 = new string('a', 64), Label = Label.Confidential, State = ScanState.Scanned,
+                FileType = FileKind.PlainText, Reasons = [], Path = path, Name = "lookup.txt",
+            }, _env.Time.GetUtcNow());
+        }
+
+        FileResponse current = FileLookup.Describe(_env.Cache, path);
+        Assert.Equal(("current", "Confidential", "Scanned", "PlainText"), (current.Entry, current.Label, current.State, current.FileType));
+
+        File.AppendAllText(path, " and more");
+        Assert.Equal("stale", FileLookup.Describe(_env.Cache, path).Entry);
+
+        File.Delete(path);
+        Assert.Equal(("not_found", "none"), (FileLookup.Describe(_env.Cache, path).OpenStatus, FileLookup.Describe(_env.Cache, path).Entry));
+        Assert.Equal("rejected_path", FileLookup.Describe(_env.Cache, @"\\server\share\x.txt").OpenStatus);
     }
 
     [Fact]

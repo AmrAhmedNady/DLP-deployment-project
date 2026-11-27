@@ -325,7 +325,8 @@ Files in `agent/Dlp.Service/Monitoring/` (event IDs 1600-1621, no paths in any m
   buffer overflow or a full debouncer requests a rescan of the drive. Detached drives are disposed.
 - **`IVolumeCatalog` / `SystemVolumeCatalog`.** Fixed and removable ready volumes; journal =
   NTFS or ReFS. Network and optical drives are ignored.
-- **Admin pipe.** New `RescanRequest` / `RescanResponse` (`dlpctl rescan`; it only adds work).
+- **Admin pipe.** New `RescanRequest` / `RescanResponse` (`dlpctl rescan`; it only adds work),
+  and later the read-only `FileRequest` / `FileResponse` (`dlpctl file <path>`, D10).
   `StatusResponse` fields 17-21: active walk, pending walks, files queued, journal volumes and
   removable volumes. `dlpctl status` prints "initial scan" and "monitoring" lines.
 - **Wiring.** `ScanExclusions` is registered through a factory, because DI saw its two
@@ -361,6 +362,31 @@ monitoring are unaffected. The setting and its code path are compiled out of Rel
 Control blocked the new `Dlp.Detection.dll`); the 36 monitoring tests passed, and the full suite
 is re-run on the VM.
 
+Fixes from VM full-walk run 2 (2026-11-27):
+
+- **Bug: initial scan marked done too early.** `InitialScanner` recorded `initial:X=done` as soon
+  as enumeration finished, while most files were still waiting in the in-memory `ScanQueue`
+  (the first walk of C: enumerates about 27,000 files in seconds and scans them for hours). A
+  service restart in that window lost every unscanned file until it changed or a rescan ran. Now
+  `WalkCompleted` only records the volume, and `MarkDrainedVolumesDone` (polled every 5 s) marks
+  it done when no Initial-priority path is queued and no new walk of it is requested
+  (`ScanQueue.CountAt`). Test: `FixedVolume_IsDoneOnlyAfterItsFilesLeaveTheQueue`.
+- **New read-only diagnostic `dlpctl file <path>`** (D10): `FileRequest`/`FileResponse` on the
+  admin pipe, `Hosting/FileLookup.cs`, `LabelCache.TryGetByFileId`. Opens the file with the
+  scanner's safe-open rules, never reads content, reports open status, cache entry
+  (`current`/`stale`/`none`), label, state and type. Tests: `FileLookup_ReportsNoneCurrentStaleAndMissing`,
+  `Cache_TryGetByFileId_ReturnsStaleEntries`, `Queue_CountsByPriority`.
+- **Script `Verify-A5.ps1`:**
+  - the wipe of `%ProgramData%\Dlp` failed silently, because the directory is SYSTEM-only by
+    design; the script now takes ownership, then deletes, and stops if anything is left;
+  - per-file checks use `dlpctl file` instead of outbox deltas. Findings are also queued for
+    every non-Scanned file (Pending, UnscannedImage, EncryptedArchive), so background Windows
+    activity moves the outbox; that caused the false "exclusions" FAIL (outbox 180 to 185);
+  - new checks: the completed inventory is not repeated after a restart (no 1600), and a
+    rescan is answered from the cache (at least 90% hits, with numbers).
+
+Full suite: 75 + 43 + 141 = 259 tests pass (dev machine), Debug and Release builds 0 warnings.
+
 ## 5. Pending steps
 
 VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.404):
@@ -370,12 +396,12 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 | 1. Build and unit tests on the VM | PASS: build 0 warnings; 254/254 tests (75 + 43 + 136), including the real AppContainer worker in `SandboxTests` | 2026-11-17 |
 | 1b. Same, elevated, at commit `2bdac71` | PASS: Debug build 0 warnings; 255/255 tests (75 + 43 + 137). Elevated, so `SymbolicLink_IsSkipped` really created a link (L4 verified). Offline restore fails with NU1900 (audit data unreachable, warnings are errors); fixed by restoring network, `-p:NuGetAudit=false` is the offline-only fallback | 2026-11-27 |
 | 2. `Verify-A5.ps1 -Quick` (elevated) | Pending | |
-| 2b. `Verify-A5.ps1` full walk (before release) | Run 1 aborted after the first checks (service LocalSystem PASS, journal C: PASS): a script bug, `.Count` on an empty event result under PowerShell 5.1 strict mode; fixed in `cef62a6`. Rerun pending | 2026-11-27 |
+| 2b. `Verify-A5.ps1` full walk (before release) | Run 1 aborted after the first checks (service LocalSystem PASS, journal C: PASS): a script bug, `.Count` on an empty event result under PowerShell 5.1 strict mode; fixed in `cef62a6`. Run 2 invalid: leftover data from run 1 (the wipe failed on the SYSTEM-only directory), so the initial scan was skipped as "done"; it exposed the early-done bug and a false exclusions FAIL (outbox noise). All fixed, see section 4.13 notes. Rerun pending | 2026-11-27 |
 | 3. Manual checks (Process Explorer, logs, ACLs, symlink) | Pending | |
 
 1. Verify on an elevated test VM with `tools/verify/Verify-A5.ps1`. The script installs the Debug
    build as a LocalSystem service under `%ProgramFiles%\DlpTest`, checks everything below
-   through `dlpctl status` and Event Log IDs, prints a PASS/FAIL table, and exits 1 on any
+   through `dlpctl file`, `dlpctl status` and Event Log IDs, prints a PASS/FAIL table, and exits 1 on any
    failure. Remove the installation afterwards with `-Cleanup`. `-Quick` limits the initial
    walk to the test folder (D9), so a run takes minutes instead of hours; run once without it
    before release to measure the full inventory. It checks:
@@ -400,6 +426,7 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 | D6 | Every lost-event path falls back to a volume rescan | (a) ignore; (b) full re-read of the journal; (c) rescan | (c) is always correct, and the cache makes it cheap; (b) is impossible once the journal has wrapped |
 | D7 | Journal checkpoint only when idle | (a) after every read; (b) only when idle | (a) loses queued but unscanned changes on restart; (b) replays them, and replays are answered from the cache |
 | D8 | Removable media via FileSystemWatcher | (a) USN where NTFS; (b) watcher for all removable | Most USB media are FAT/exFAT without a journal; one code path for all removable media |
+| D10 | Per-file verification through `dlpctl file` | (a) outbox deltas; (b) debug-only hook; (c) read-only admin command in all builds | (a) is moved by background findings; (c) is also useful for support, is admin-only, reads no content and changes nothing (REV7.2 6.5.4 allows read-only diagnostics) |
 | D9 | Fast VM verification via a Debug-only walk limit | (a) always wait for the full walk; (b) a config option in all builds; (c) Debug-only option | (a) costs hours per run; (b) would let a local admin silently narrow production scanning; (c) keeps Release behaviour fixed and is visible as event 1603 |
 
 ## 7. Known limitations
@@ -435,4 +462,6 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
   (`UsnVolume.TryOpen`, `Query`, `TryRead`) is not exercised by the unprivileged test suite. The
   parser, path resolution and all fallbacks are. See pending step 1.
 - L10: the saved journal position advances only when idle, so a file that is being scanned at
-  the moment of a crash can be missed until it changes again or the volume is rescanned.
+  the moment of a crash can be missed until it changes again or the volume is rescanned. The same
+  applies to the last Initial-priority file: the volume is marked done when the queue is empty,
+  which can be while that file is still in the worker.

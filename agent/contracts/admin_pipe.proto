@@ -15,6 +15,7 @@ message AdminRequest {
   oneof body {
     StatusRequest status = 1;
     RescanRequest rescan = 2;
+    FileRequest file = 3;
   }
 }
 
@@ -23,6 +24,7 @@ message AdminResponse {
     StatusResponse status = 1;
     ErrorResponse error = 2;
     RescanResponse rescan = 3;
+    FileResponse file = 4;
   }
 }
 
@@ -34,6 +36,20 @@ message RescanRequest {}
 
 message RescanResponse {
   repeated string roots = 1;       // volumes queued for the walk
+}
+
+// Read-only: what the label cache holds for one local file. Opened with the scanner's safe-open
+// rules (plain X:\ path, no links, no cloud recall); the content is not read.
+message FileRequest {
+  string path = 1;
+}
+
+message FileResponse {
+  string open_status = 1;          // opened | not_found | link | not_local | busy | rejected_path | ...
+  string entry = 2;                // current | stale (changed since the last scan) | none
+  string label = 3;                // empty when entry is none
+  string state = 4;
+  string file_type = 5;
 }
 
 message StatusResponse {

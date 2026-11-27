@@ -1,6 +1,6 @@
 // dlpctl / Program.cs
 // Purpose: local administrator diagnostics tool (IMPL-DLP-01 2.1.1). Connects to the service's
-// admin pipe: status (A3) and rescan (A5). Commands planned for later steps: versions, poll,
+// admin pipe: status (A3), rescan (A5) and file (cache lookup for one file). Commands planned for later steps: versions, poll,
 // test-toast, policies, diag, export-logs. There is no remote equivalent (REV7.2 6.5.4).
 // Security: must run from an elevated prompt (the pipe DACL admits only Administrators and
 // SYSTEM); the client requests Identification-level impersonation only, so the service can
@@ -31,6 +31,11 @@ internal static class DlpCtl
                 return await StatusAsync().ConfigureAwait(false);
             case "rescan":
                 return await RescanAsync().ConfigureAwait(false);
+            case "file" when args.Length == 2:
+                return await FileAsync(Path.GetFullPath(args[1])).ConfigureAwait(false);
+            case "file":
+                Console.Error.WriteLine("Usage: dlpctl file <path>");
+                return 2;
             case "help" or "-h" or "--help" or "/?":
                 PrintUsage();
                 return 0;
@@ -103,6 +108,41 @@ internal static class DlpCtl
         }
     }
 
+    /// <summary>Shows what the label cache holds for one file.</summary>
+    /// <param name="path">Absolute path.</param>
+    /// <returns>Exit code.</returns>
+    private static async Task<int> FileAsync(string path)
+    {
+        try
+        {
+            AdminResponse response = await SendAsync(new AdminRequest { File = new FileRequest { Path = path } }).ConfigureAwait(false);
+            if (response.BodyCase != AdminResponse.BodyOneofCase.File)
+            {
+                Console.Error.WriteLine(response.BodyCase == AdminResponse.BodyOneofCase.Error
+                    ? $"Service error: {response.Error.Code} {response.Error.Message}"
+                    : "Unexpected response.");
+                return 1;
+            }
+
+            FileResponse f = response.File;
+            Console.WriteLine($"file          : {path}");
+            Console.WriteLine($"open          : {f.OpenStatus}");
+            Console.WriteLine($"cache entry   : {f.Entry}");
+            if (f.Entry != "none")
+            {
+                Console.WriteLine($"label         : {f.Label}");
+                Console.WriteLine($"state         : {f.State}");
+                Console.WriteLine($"type          : {f.FileType}");
+            }
+
+            return 0;
+        }
+        catch (Exception ex) when (ex is TimeoutException or UnauthorizedAccessException or IOException)
+        {
+            return ReportPipeError(ex);
+        }
+    }
+
     /// <summary>Prints a pipe failure.</summary>
     /// <param name="ex">Exception.</param>
     /// <returns>Exit code 1.</returns>
@@ -148,6 +188,7 @@ internal static class DlpCtl
         Console.WriteLine();
         Console.WriteLine("  dlpctl status    trust and policy versions, cache, scanner and monitoring state, warnings");
         Console.WriteLine("  dlpctl rescan    walk every fixed volume again (already scanned files come from the cache)");
+        Console.WriteLine("  dlpctl file <path>  cached label of one file and whether it matches the current version");
         Console.WriteLine();
         Console.WriteLine("Planned: versions, poll, test-toast, policies, diag, export-logs.");
     }

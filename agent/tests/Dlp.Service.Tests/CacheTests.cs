@@ -79,6 +79,18 @@ public class CacheTests
         Assert.Null(env.Cache.TryGetFresh(file.VolumeSerial + 1, file.FileId, file.Size, file.LastWriteUtcTicks, file.Usn));
     }
 
+    /// <summary>Lookup by file ID ignores freshness (used by dlpctl file).</summary>
+    [Fact]
+    public void Cache_TryGetByFileId_ReturnsStaleEntries()
+    {
+        using var env = new ServiceTestEnvironment();
+        CachedFile file = Sample();
+        env.Cache.UpsertFile(file, env.Time.GetUtcNow());
+
+        Assert.Equal(file.Usn, env.Cache.TryGetByFileId(file.VolumeSerial, file.FileId)?.Usn);
+        Assert.Null(env.Cache.TryGetByFileId(file.VolumeSerial, [9, 9, 9, 9, 9, 9, 9, 9]));
+    }
+
     /// <summary>Paths and names never appear in clear in the database file.</summary>
     [Fact]
     public void Cache_DoesNotStorePathsInClear()

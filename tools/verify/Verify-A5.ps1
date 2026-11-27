@@ -4,29 +4,32 @@
 
 .DESCRIPTION
   Installs the Debug build as a real LocalSystem service under %ProgramFiles%\DlpTest (data in
-  %ProgramData%\Dlp, TEST trust material only), then checks from the outside, through
-  `dlpctl status` counters and Event Log IDs, the behaviour the unprivileged unit tests cannot
-  reach: live change-journal following, exclusions, checkpoint replay across a restart, rescan
-  answered from the cache, and optionally journal reset and a USB drive.
+  %ProgramData%\Dlp, TEST trust material only), then checks from the outside, through dlpctl and
+  Event Log IDs, the behaviour the unprivileged unit tests cannot reach: the initial inventory,
+  live change-journal following, exclusions, checkpoint replay across a restart, rescan answered
+  from the cache, and optionally journal reset and a USB drive.
 
-  Evidence used: every Confidential file produces one "finding" outbox record, so the outbox
-  count in `dlpctl status` rising by one means "the change was seen, the file was read, the
-  sandboxed worker labelled it and the result was stored".
+  Evidence used: `dlpctl file <path>` reports whether the label cache holds an entry for the
+  current version of one file and its label. "current, Confidential" for the test file means the
+  change was seen, the file was read, the sandboxed worker labelled it and the result was stored.
+  Global counters (outbox, files) are shown for information only: background activity of Windows
+  moves them too.
 
-  Run on a disposable VM only: it replaces any DlpService, wipes %ProgramData%\Dlp and, with
-  -IncludeJournalReset, deletes and recreates the C: change journal.
+  Run on a disposable VM only: it replaces any DlpService, wipes %ProgramData%\Dlp (taking
+  ownership of the SYSTEM-only directory) and, with -IncludeJournalReset, deletes and recreates
+  the C: change journal.
 
 .PARAMETER Repo
   Repository root (default: two levels above this script).
 
 .PARAMETER UsbDrive
-  Optional removable drive letter (for example E:) with a FAT32/exFAT stick inserted.
+  Optional removable drive letter (for example E:) with a writable FAT32/exFAT/NTFS stick.
 
 .PARAMETER IncludeJournalReset
   Also delete and recreate the C: journal and expect event 1612 plus a rescan.
 
 .PARAMETER InitialScanTimeoutMinutes
-  How long to wait for the first full walk of C: to finish (default 120; 10 with -Quick).
+  How long to wait for each walk of C: to finish (default 120; 10 with -Quick).
 
 .PARAMETER Quick
   Limit initial scans and rescans of fixed volumes to the test folder (Debug builds only, through
@@ -80,30 +83,6 @@ function Add-Result([string]$check, [bool]$passed, [string]$detail) {
     Write-Host ("   {0}: {1} {2}" -f $(if ($passed) { 'PASS' } else { 'FAIL' }), $check, $detail) -ForegroundColor $color
 }
 
-function Remove-TestInstall {
-    if (Get-Service $ServiceName -ErrorAction SilentlyContinue) {
-        Stop-Service $ServiceName -Force -ErrorAction SilentlyContinue
-        & sc.exe delete $ServiceName | Out-Null
-        Start-Sleep -Seconds 2
-    }
-    foreach ($dir in @($InstallDir, $DataDir, $TestDir)) {
-        if (Test-Path $dir) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
-    }
-}
-
-function Get-Status {
-    $text = & (Join-Path $CtlDir 'dlpctl.exe') status 2>&1 | Out-String
-    $status = [ordered]@{ Raw = $text; Outbox = -1; Queued = -1; Walking = $true; PendingWalks = -1; Journal = ''; Removable = '' }
-    if ($text -match 'outbox (\d+)') { $status.Outbox = [int]$Matches[1] }
-    if ($text -match 'scanner\s+:\s+(\d+) queued') { $status.Queued = [int]$Matches[1] }
-    if ($text -match 'initial scan\s+:\s+(idle|walking [^,]+), (\d+) pending') {
-        $status.Walking = $Matches[1] -ne 'idle'; $status.PendingWalks = [int]$Matches[2]
-    }
-    if ($text -match 'journal \[([^\]]*)\]') { $status.Journal = $Matches[1] }
-    if ($text -match 'removable \[([^\]]*)\]') { $status.Removable = $Matches[1] }
-    return [pscustomobject]$status
-}
-
 function Wait-Until([scriptblock]$condition, [int]$timeoutSeconds, [int]$pollSeconds = 1) {
     $deadline = (Get-Date).AddSeconds($timeoutSeconds)
     while ((Get-Date) -lt $deadline) {
@@ -111,6 +90,59 @@ function Wait-Until([scriptblock]$condition, [int]$timeoutSeconds, [int]$pollSec
         Start-Sleep -Seconds $pollSeconds
     }
     return [bool](& $condition)
+}
+
+function Remove-TestInstall {
+    if (Get-Service $ServiceName -ErrorAction SilentlyContinue) {
+        Stop-Service $ServiceName -Force -ErrorAction SilentlyContinue
+        & sc.exe delete $ServiceName | Out-Null
+    }
+    Wait-Until { -not (Get-Process -Name 'Dlp.Service', 'Dlp.Worker' -ErrorAction SilentlyContinue) } 30 | Out-Null
+    if (Test-Path $DataDir) {
+        # The data directory is SYSTEM-only by design, so an administrator must take ownership first.
+        & takeown.exe /F $DataDir /R /A /D Y 2>&1 | Out-Null
+        & icacls.exe $DataDir /grant '*S-1-5-32-544:(OI)(CI)F' /T /C /Q 2>&1 | Out-Null
+    }
+    foreach ($dir in @($InstallDir, $DataDir, $TestDir)) {
+        if (Test-Path $dir) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path $dir) { throw "Could not remove $dir. Close programs using it and rerun." }
+    }
+}
+
+function Get-Status {
+    $text = & (Join-Path $CtlDir 'dlpctl.exe') status 2>&1 | Out-String
+    $status = [ordered]@{ Raw = $text; Outbox = -1; Files = -1; Queued = -1; Scanned = -1; Cached = -1; Walked = -1
+        Walking = $true; PendingWalks = -1; Journal = ''; Removable = '' }
+    if ($text -match 'label cache\s+:\s+(\d+) files, outbox (\d+)') { $status.Files = [long]$Matches[1]; $status.Outbox = [long]$Matches[2] }
+    if ($text -match 'scanner\s+:\s+(\d+) queued, (\d+) scanned, (\d+) cached') {
+        $status.Queued = [long]$Matches[1]; $status.Scanned = [long]$Matches[2]; $status.Cached = [long]$Matches[3]
+    }
+    if ($text -match 'initial scan\s+:\s+(idle|walking [^,]+), (\d+) pending, (\d+) files queued') {
+        $status.Walking = $Matches[1] -ne 'idle'; $status.PendingWalks = [int]$Matches[2]; $status.Walked = [long]$Matches[3]
+    }
+    if ($text -match 'journal \[([^\]]*)\]') { $status.Journal = $Matches[1] }
+    if ($text -match 'removable \[([^\]]*)\]') { $status.Removable = $Matches[1] }
+    return [pscustomobject]$status
+}
+
+function Get-FileEntry([string]$path) {
+    $text = & (Join-Path $CtlDir 'dlpctl.exe') file $path 2>&1 | Out-String
+    $entry = [ordered]@{ Open = '?'; Entry = '?'; Label = '' }
+    if ($text -match 'open\s+:\s+(\S+)') { $entry.Open = $Matches[1] }
+    if ($text -match 'cache entry\s+:\s+(\S+)') { $entry.Entry = $Matches[1] }
+    if ($text -match '(?m)^label\s+:\s+(\S+)') { $entry.Label = $Matches[1] }
+    return [pscustomobject]$entry
+}
+
+function Format-Entry([string]$path) {
+    $e = Get-FileEntry $path
+    "[open $($e.Open), entry $($e.Entry)$(if ($e.Label) { ', ' + $e.Label })]"
+}
+
+# True when the cache holds the current version of the file with a Confidential or higher label.
+function Test-Labelled([string]$path) {
+    $e = Get-FileEntry $path
+    return ($e.Entry -eq 'current' -and @('Confidential', 'Secret') -contains $e.Label)
 }
 
 function Wait-Idle([int]$timeoutSeconds) {
@@ -144,7 +176,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 if ($Cleanup) { Remove-TestInstall; Write-Host 'Test installation removed.'; return }
 
-Write-Step 'Install the Debug build as a LocalSystem service'
+Write-Step 'Install the Debug build as a LocalSystem service (clean data directory)'
 $serviceBin = Join-Path $Repo 'agent\Dlp.Service\bin\Debug\net10.0-windows'
 $ctlBin = Join-Path $Repo 'agent\dlpctl\bin\Debug\net10.0-windows'
 foreach ($required in @("$serviceBin\Dlp.Service.exe", "$serviceBin\Dlp.Worker.exe", "$serviceBin\trust\roots.json", "$ctlBin\dlpctl.exe")) {
@@ -173,52 +205,64 @@ if ($Quick) {
     Add-Result 'Quick mode: walk limited to the test folder (1603)' ((Get-DlpEvents @(1603) $started).Count -gt 0) ''
 }
 
-Write-Step "Wait for the initial walk to finish (up to $InitialScanTimeoutMinutes min)"
+Write-Step "Initial inventory: wait until every queued file is scanned (up to $InitialScanTimeoutMinutes min)"
 $idle = Wait-Idle ($InitialScanTimeoutMinutes * 60)
-Add-Result 'Initial scan finished (1601) and queue drained' ($idle -and (Get-DlpEvents @(1601) $started).Count -gt 0) ''
+$minutes = [math]::Round(((Get-Date) - $started).TotalMinutes, 1)
+$status = Get-Status
+Add-Result 'Initial scan finished (1601) and queue drained' ($idle -and (Get-DlpEvents @(1601) $started).Count -gt 0) `
+    "$minutes min; walked $($status.Walked), scanned $($status.Scanned), cached $($status.Cached), files $($status.Files), outbox $($status.Outbox)"
 if (-not $idle) { throw 'Initial scan did not finish in time; rerun with a larger -InitialScanTimeoutMinutes.' }
 $failures = Get-DlpEvents @(1501) $started
-Add-Result 'Worker ran in the sandbox (no worker_failed launches)' (-not ($failures | Where-Object { $_.Message -match '0x80008085|launch:' })) "$($failures.Count) worker warnings total (locked or hostile files may cause some)"
+Add-Result 'Worker ran in the sandbox (no worker launch failures)' (-not ($failures | Where-Object { $_.Message -match '0x80008085|launch:' })) "$($failures.Count) worker warnings total (locked or hostile files may cause some)"
 
-Write-Step 'Live change: a new Confidential file is queued, scanned and reported'
-$base = (Get-Status).Outbox
+Write-Step 'Live change: a new Confidential file is queued, scanned and labelled'
 $file = Join-Path $TestDir 'roster.txt'
 Set-Content -Path $file -Value $NidText -Encoding UTF8
-Add-Result 'New file -> finding within 20 s' (Wait-Until { (Get-Status).Outbox -ge $base + 1 } 20) "outbox $base -> $((Get-Status).Outbox)"
+Add-Result 'New file labelled within 30 s' (Wait-Until { Test-Labelled $file } 30) (Format-Entry $file)
 
 Write-Step 'Modification: appending to the file triggers a rescan'
-$base = (Get-Status).Outbox
 Add-Content -Path $file -Value 'National ID: 29001011234565'
-Add-Result 'Modified file -> new finding within 20 s' (Wait-Until { (Get-Status).Outbox -ge $base + 1 } 20) "outbox $base -> $((Get-Status).Outbox)"
+Add-Result 'Modified file re-labelled within 30 s' (Wait-Until { Test-Labelled $file } 30) (Format-Entry $file)
 
 Write-Step 'Exclusions: Office owner files and %windir% are never scanned'
-$base = (Get-Status).Outbox
-Set-Content -Path (Join-Path $TestDir '~$roster.txt') -Value $NidText -Encoding UTF8
-Set-Content -Path (Join-Path $env:windir 'Temp\dlp-a5-excluded.txt') -Value $NidText -Encoding UTF8
+$ownerFile = Join-Path $TestDir '~$roster.txt'
+$windirFile = Join-Path $env:windir 'Temp\dlp-a5-excluded.txt'
+Set-Content -Path $ownerFile -Value $NidText -Encoding UTF8
+Set-Content -Path $windirFile -Value $NidText -Encoding UTF8
 Start-Sleep -Seconds 15
-Add-Result 'Excluded files produce no finding' ((Get-Status).Outbox -eq $base) "outbox $base -> $((Get-Status).Outbox)"
-Remove-Item (Join-Path $env:windir 'Temp\dlp-a5-excluded.txt') -Force
+$ownerEntry = Get-FileEntry $ownerFile
+$windirEntry = Get-FileEntry $windirFile
+Add-Result 'Excluded files are never scanned' ($ownerEntry.Entry -eq 'none' -and $windirEntry.Entry -eq 'none') `
+    "~`$ file: $($ownerEntry.Entry); %windir% file: $($windirEntry.Entry)"
+Remove-Item $windirFile -Force
 
 Write-Step 'Restart: a change made while the service is stopped is replayed from the checkpoint'
 Wait-Idle 120 | Out-Null
-Start-Sleep -Seconds 3   # let the idle checkpoint be written
-$base = (Get-Status).Outbox
+Start-Sleep -Seconds 10   # the journal checkpoint and the "initial scan done" mark are written when idle
 Stop-Service $ServiceName -Force
 Add-Content -Path $file -Value 'National ID: 29001011234566'
 $restarted = Get-Date
 Start-Dlp
-Add-Result 'Offline change -> finding after restart' (Wait-Until { (Get-Status).Outbox -ge $base + 1 } 45) "outbox $base -> $((Get-Status).Outbox)"
+Add-Result 'Offline change labelled after restart' (Wait-Until { Test-Labelled $file } 60) (Format-Entry $file)
 Add-Result 'No rescan needed on a clean restart (no 1612)' ((Get-DlpEvents @(1612) $restarted).Count -eq 0) ''
+Add-Result 'Completed inventory is not repeated after restart (no 1600)' ((Get-DlpEvents @(1600) $restarted).Count -eq 0) ''
 
 Write-Step 'dlpctl rescan: unchanged files are answered from the cache'
 Wait-Idle 120 | Out-Null
-$base = (Get-Status).Outbox
+$before = Get-Status
 $rescanAt = Get-Date
 $rescan = & (Join-Path $CtlDir 'dlpctl.exe') rescan 2>&1 | Out-String
 Add-Result 'dlpctl rescan accepted' ($rescan -match 'rescan queued : .*C:\\') $rescan.Trim()
 Add-Result 'Rescan walk started (1600)' (Wait-Until { (Get-DlpEvents @(1600) $rescanAt).Count -gt 0 } 30) ''
 $idle = Wait-Idle ($InitialScanTimeoutMinutes * 60)
-Add-Result 'Rescan of unchanged files adds no findings (cache hits)' ($idle -and (Get-Status).Outbox -eq $base) "outbox $base -> $((Get-Status).Outbox)"
+$after = Get-Status
+$walked = $after.Walked - $before.Walked
+$hits = $after.Cached - $before.Cached
+$newScans = $after.Scanned - $before.Scanned
+$ratio = if ($walked -gt 0) { [math]::Round(100 * $hits / $walked, 1) } else { 0 }
+Add-Result 'Rescan answered from the cache (>= 90% hits)' ($idle -and $walked -gt 0 -and $hits -ge 0.9 * $walked) `
+    "walked $walked, cache hits $hits ($ratio%), newly scanned $newScans, $([math]::Round(((Get-Date) - $rescanAt).TotalMinutes, 1)) min"
+Add-Result 'Test file still current after rescan' (Test-Labelled $file) (Format-Entry $file)
 
 if ($IncludeJournalReset) {
     Write-Step 'Journal reset: lost changes are detected and the volume is rescanned'
@@ -231,9 +275,8 @@ if ($IncludeJournalReset) {
     Add-Result 'Journal reset detected (1612)' (Wait-Until { (Get-DlpEvents @(1612) $resetAt).Count -gt 0 } 60) ''
     Add-Result 'Volume rescan started (1600)' (Wait-Until { (Get-DlpEvents @(1600) $resetAt).Count -gt 0 } 60) ''
     Wait-Idle ($InitialScanTimeoutMinutes * 60) | Out-Null
-    $base = (Get-Status).Outbox
     Add-Content -Path $file -Value 'National ID: 29001011234567'
-    Add-Result 'Monitoring resumes on the new journal' (Wait-Until { (Get-Status).Outbox -ge $base + 1 } 30) "outbox $base -> $((Get-Status).Outbox)"
+    Add-Result 'Monitoring resumes on the new journal' (Wait-Until { Test-Labelled $file } 30) (Format-Entry $file)
 }
 
 if ($UsbDrive) {
@@ -241,15 +284,15 @@ if ($UsbDrive) {
     $root = $UsbDrive.TrimEnd('\') + '\'
     Add-Result 'Removable volume watched' (Wait-Until { (Get-Status).Removable -match [regex]::Escape($root) } 15) "removable: [$((Get-Status).Removable)]"
     Wait-Idle 600 | Out-Null
-    $base = (Get-Status).Outbox
     $usbFile = Join-Path $root 'dlp-a5-usb.txt'
     Set-Content -Path $usbFile -Value $NidText -Encoding UTF8
-    Add-Result 'File copied to USB -> finding within 20 s' (Wait-Until { (Get-Status).Outbox -ge $base + 1 } 20) "outbox $base -> $((Get-Status).Outbox)"
+    Add-Result 'File copied to USB labelled within 30 s' (Wait-Until { Test-Labelled $usbFile } 30) (Format-Entry $usbFile)
     Remove-Item $usbFile -Force
 }
 
 Write-Step 'Summary'
-$Results | Format-Table -AutoSize
+Write-Host (Get-Status).Raw
+$Results | Format-Table -AutoSize -Wrap
 $failed = @($Results | Where-Object Result -eq 'FAIL').Count
 Write-Host "Logs: $DataDir\logs   Events: Application log, source Dlp (1600-1621, 1500-1502)"
 Write-Host "Remove the test installation afterwards: Verify-A5.ps1 -Cleanup"

@@ -216,6 +216,22 @@ public sealed class LabelCache
         return reader.Read() ? ReadFile(reader) : null;
     }
 
+    /// <summary>Returns the entry for a file ID whether or not it is still fresh (dlpctl file).</summary>
+    /// <param name="volumeSerial">Volume serial.</param>
+    /// <param name="fileId">File ID.</param>
+    /// <returns>The entry, or null when the file was never recorded.</returns>
+    public CachedFile? TryGetByFileId(long volumeSerial, byte[] fileId)
+    {
+        ArgumentNullException.ThrowIfNull(fileId);
+        using SqliteConnection connection = Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "SELECT * FROM files WHERE volume_serial = $vol AND file_id = $fid;";
+        command.Parameters.AddWithValue("$vol", volumeSerial);
+        command.Parameters.AddWithValue("$fid", fileId);
+        using SqliteDataReader reader = command.ExecuteReader();
+        return reader.Read() ? ReadFile(reader) : null;
+    }
+
     /// <summary>Returns every cached file with the given SHA-256 (flag matching and inventory).</summary>
     /// <param name="sha256">Lower-case hex hash.</param>
     /// <returns>Matching entries.</returns>

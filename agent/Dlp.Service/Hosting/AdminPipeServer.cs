@@ -1,8 +1,8 @@
 // Dlp.Service / Hosting/AdminPipeServer.cs
 // Purpose: local diagnostics endpoint for dlpctl (IMPL 2.1.1 "dlpctl: status, versions, ..."). A
 // message-mode named pipe under ProtectedPrefix\Administrators carries AdminRequest/AdminResponse
-// protobuf messages (contracts/admin_pipe.proto): read-only status (A3) and rescan (A5), which
-// only adds scanning work.
+// protobuf messages (contracts/admin_pipe.proto): read-only status (A3), rescan (A5), which
+// only adds scanning work, and the read-only per-file cache lookup (FileLookup).
 // Security: the pipe DACL allows SYSTEM and BUILTIN\Administrators only (a non-elevated
 // administrator token has Administrators as deny-only and cannot open it) and explicitly denies
 // NETWORK so the pipe is unreachable over SMB. One client at a time, requests are size-bounded and
@@ -138,6 +138,7 @@ public sealed partial class AdminPipeServer : BackgroundService
         {
             AdminRequest.BodyOneofCase.Status => new AdminResponse { Status = BuildStatus() },
             AdminRequest.BodyOneofCase.Rescan => new AdminResponse { Rescan = new RescanResponse { Roots = { _initial.RequestFullRescan() } } },
+            AdminRequest.BodyOneofCase.File => new AdminResponse { File = FileLookup.Describe(_cache, request.File.Path) },
             _ => new AdminResponse { Error = new ErrorResponse { Code = "unsupported", Message = "Unsupported request." } },
         };
         LogRequest(_logger, request.BodyCase.ToString());

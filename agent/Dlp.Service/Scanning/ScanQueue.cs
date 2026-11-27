@@ -55,6 +55,26 @@ public sealed class ScanQueue
         }
     }
 
+    /// <summary>Number of distinct queued paths at <paramref name="priority"/>.</summary>
+    /// <param name="priority">Priority.</param>
+    /// <returns>Count.</returns>
+    public int CountAt(ScanPriority priority)
+    {
+        lock (_gate)
+        {
+            int count = 0;
+            foreach (ScanPriority queuedAt in _queued.Values)
+            {
+                if (queuedAt == priority)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+    }
+
     /// <summary>
     /// Queues <paramref name="path"/>. A path already queued is not added twice; if the new
     /// priority is higher it moves up.

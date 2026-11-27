@@ -4,7 +4,8 @@
 // on "dlpctl rescan" or after a change-journal reset. Paths go to the ScanQueue at Initial
 // priority; the queue's bound gives back-pressure.
 // Resumption: a fixed volume is marked done in the cache state table only when its walk
-// completes. An interrupted walk restarts after a service restart, and files already scanned are
+// completes and the queue holds no Initial-priority path any more (the queue is in memory). An
+// interrupted walk or scan restarts after a service restart, and files already scanned are
 // answered from the label cache (no re-hash, no worker), so restarting costs only enumeration.
 // Security and impact: the walk runs on its own thread in THREAD_MODE_BACKGROUND_BEGIN (low CPU
 // and I/O priority), does not traverse reparse points (no junction loops, no redirection) and
@@ -28,6 +29,7 @@ public sealed partial class InitialScanner : BackgroundService
     private const string StatePrefix = "initial:";
     private const string DoneValue = "done";
     private static readonly TimeSpan QueueFullDelay = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan DrainPollInterval = TimeSpan.FromSeconds(5);
 
     private static readonly FileAttributes SkippedAttributes = FileAttributes.ReparsePoint | FileAttributes.Offline
         | (FileAttributes)0x0004_0000   // RECALL_ON_OPEN
@@ -42,6 +44,7 @@ public sealed partial class InitialScanner : BackgroundService
     private readonly Lock _gate = new();
     private readonly Queue<string> _requests = new();
     private readonly HashSet<string> _requested = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _awaitingDrain = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _signal = new(0);
     private readonly string[] _walkLimits;
     private long _enumerated;
@@ -216,7 +219,21 @@ public sealed partial class InitialScanner : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            await _signal.WaitAsync(stoppingToken).ConfigureAwait(false);
+            bool signalled = await _signal.WaitAsync(DrainPollInterval, stoppingToken).ConfigureAwait(false);
+            try
+            {
+                MarkDrainedVolumesDone();
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException ex)
+            {
+                LogWalkFailed(_logger, ex.GetType().Name);
+            }
+
+            if (!signalled)
+            {
+                continue;
+            }
+
             string? root;
             lock (_gate)
             {
@@ -237,11 +254,7 @@ public sealed partial class InitialScanner : BackgroundService
                     .ConfigureAwait(false);
                 if (completed)
                 {
-                    if (_volumes.GetVolumes().Any(v => !v.Removable && string.Equals(v.Root, root, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        _cache.SetState(StateKey(root), DoneValue);
-                    }
-
+                    WalkCompleted(root);
                     LogWalkCompleted(_logger, Enumerated);
                 }
             }
@@ -254,6 +267,50 @@ public sealed partial class InitialScanner : BackgroundService
                 _active = null;
             }
         }
+    }
+
+    /// <summary>
+    /// Records that the walk of <paramref name="root"/> finished enumerating. A fixed volume is
+    /// marked done only later, by <see cref="MarkDrainedVolumesDone"/>, once its files have left the queue.
+    /// </summary>
+    /// <param name="root">Walked root.</param>
+    internal void WalkCompleted(string root)
+    {
+        if (_volumes.GetVolumes().Any(v => !v.Removable && string.Equals(v.Root, root, StringComparison.OrdinalIgnoreCase)))
+        {
+            lock (_gate)
+            {
+                _awaitingDrain.Add(root);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Marks walked fixed volumes done once no Initial-priority path is queued and no new walk of
+    /// them is requested. The queue lives in memory, so marking a volume done at the end of
+    /// enumeration would lose every still-queued file on a service restart.
+    /// </summary>
+    /// <returns>Number of volumes marked done.</returns>
+    internal int MarkDrainedVolumesDone()
+    {
+        string[] drained;
+        lock (_gate)
+        {
+            if (_awaitingDrain.Count == 0 || _queue.CountAt(ScanPriority.Initial) > 0)
+            {
+                return 0;
+            }
+
+            drained = [.. _awaitingDrain.Where(r => !_requested.Contains(r))];
+            _awaitingDrain.ExceptWith(drained);
+        }
+
+        foreach (string root in drained)
+        {
+            _cache.SetState(StateKey(root), DoneValue);
+        }
+
+        return drained.Length;
     }
 
     /// <summary>State-table key of a volume ("initial:C").</summary>
