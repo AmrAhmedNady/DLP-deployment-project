@@ -368,7 +368,7 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 | Part | Result | Date |
 |---|---|---|
 | 1. Build and unit tests on the VM | PASS: build 0 warnings; 254/254 tests (75 + 43 + 136), including the real AppContainer worker in `SandboxTests` | 2026-11-17 |
-| 1b. Same, elevated, at commit `2bdac71` | PASS: Debug and Release builds 0 warnings; 255/255 tests (75 + 43 + 137). Elevated, so `SymbolicLink_IsSkipped` really created a link (L4 verified). Offline restore fails with NU1900 (audit data unreachable, warnings are errors); fixed by restoring network, `-p:NuGetAudit=false` is the offline-only fallback | 2026-11-27 |
+| 1b. Same, elevated, at commit `2bdac71` | PASS: Debug build 0 warnings; 255/255 tests (75 + 43 + 137). Elevated, so `SymbolicLink_IsSkipped` really created a link (L4 verified). Offline restore fails with NU1900 (audit data unreachable, warnings are errors); fixed by restoring network, `-p:NuGetAudit=false` is the offline-only fallback | 2026-11-27 |
 | 2. `Verify-A5.ps1 -Quick` (elevated) | Pending | |
 | 2b. `Verify-A5.ps1` full walk (before release) | Pending | |
 | 3. Manual checks (Process Explorer, logs, ACLs, symlink) | Pending | |
