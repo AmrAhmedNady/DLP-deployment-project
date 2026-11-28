@@ -1,7 +1,8 @@
 // Dlp.Service / Policy/PolicyEvaluator.cs
 // Purpose: deterministic policy evaluation (REV7.2 6.2, IMPL 2.1.2 "Evaluate(label, channel, groups,
 // destination, tier)"). Rule form: IF label is at least X ON channel Y FOR group Z AND destination
-// is not sanctioned THEN action. The most restrictive matching rule wins; the bundle mode then caps
+// is not sanctioned THEN action. A sanctioned destination exempts uploads of scanned files at or
+// below the label it is listed for. The most restrictive matching rule wins; the bundle mode then caps
 // the result (Monitor -> audit, Warn -> block becomes warn). Panic activation and its 72-hour clock
 // are build step A10; this class only accepts a "panic active" input that forces Monitor.
 // Security: the Elevated tier can only tighten (max of action and elevated action), for scanned and
@@ -47,6 +48,9 @@ public sealed record PolicyDecision(PolicyAction Action, PolicyAction UncappedAc
 /// <summary>Evaluates requests against a bundle.</summary>
 public static class PolicyEvaluator
 {
+    /// <summary>The only channel sanctioned destinations apply to.</summary>
+    public const string UploadChannel = "browser_upload";
+
     /// <summary>Evaluates <paramref name="request"/> against <paramref name="bundle"/>.</summary>
     /// <param name="bundle">Installed bundle.</param>
     /// <param name="request">Decision input.</param>
@@ -56,9 +60,7 @@ public static class PolicyEvaluator
         ArgumentNullException.ThrowIfNull(bundle);
         ArgumentNullException.ThrowIfNull(request);
 
-        if (request.State == ScanState.Scanned
-            && bundle.Sanctioned.TryGetValue(request.Label, out IReadOnlyList<string>? domains)
-            && DestinationMatcher.IsSanctioned(request.Destination, domains))
+        if (IsSanctionedUpload(bundle, request))
         {
             return new PolicyDecision(PolicyAction.Audit, PolicyAction.Audit, null, "sanctioned_destination");
         }
@@ -96,6 +98,33 @@ public static class PolicyEvaluator
         PolicyMode.Warn => action == PolicyAction.Block ? PolicyAction.Warn : action,
         _ => action,
     };
+
+    /// <summary>
+    /// True for an upload of a scanned file to a destination sanctioned for its label or a higher
+    /// one (a destination trusted with Confidential data is trusted with Internal data too).
+    /// Only uploads are exempt (REV7.2 5.1); pasting or printing to the same host is evaluated by
+    /// the rules. Pending files are never exempt: their real label is unknown.
+    /// </summary>
+    /// <param name="bundle">Bundle.</param>
+    /// <param name="request">Request.</param>
+    /// <returns>True when the upload is allowed and audited.</returns>
+    private static bool IsSanctionedUpload(PolicyBundle bundle, EvaluationRequest request)
+    {
+        if (request.State != ScanState.Scanned || !string.Equals(request.Channel, UploadChannel, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        foreach ((Label label, IReadOnlyList<string> domains) in bundle.Sanctioned)
+        {
+            if (label >= request.Label && DestinationMatcher.IsSanctioned(request.Destination, domains))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>Returns the rule's action for this request, or null if the label is below the rule.</summary>
     /// <param name="rule">Rule.</param>

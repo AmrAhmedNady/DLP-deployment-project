@@ -92,6 +92,28 @@ public class PolicyTests
         Assert.Equal(PolicyAction.Warn, pending.Action);
     }
 
+    /// <summary>
+    /// A destination sanctioned for Confidential also takes Internal uploads, never Secret ones,
+    /// and the exemption covers uploads only (a paste to the same host is evaluated by the rules).
+    /// </summary>
+    [Fact]
+    public void Evaluate_Sanctioned_CoversLowerLabelsAndUploadsOnly()
+    {
+        PolicyBundle bundle = Bundle("enforce");
+        const string drive = "https://drive.google.com/upload";
+
+        Assert.Equal("sanctioned_destination",
+            PolicyEvaluator.Evaluate(bundle, Upload(Label.Internal) with { Destination = drive }).Reason);
+
+        PolicyDecision secret = PolicyEvaluator.Evaluate(bundle, Upload(Label.Secret) with { Destination = drive });
+        Assert.Equal(PolicyAction.Block, secret.Action);
+        Assert.Equal("r1", secret.RuleId);
+
+        PolicyDecision paste = PolicyEvaluator.Evaluate(bundle,
+            new EvaluationRequest { Label = Label.Confidential, Channel = "browser_paste", Destination = drive });
+        Assert.NotEqual("sanctioned_destination", paste.Reason);
+    }
+
     /// <summary>Unscanned content uses the pending action regardless of its provisional label.</summary>
     [Fact]
     public void Evaluate_Pending_UsesPendingAction()

@@ -4,7 +4,7 @@ Living document, updated with every finished step. Authoritative design: ARCH-DL
 IMPL-DLP-01 rev 1.1 (IMPL). This file records what is built, how, which options were chosen and why,
 and what is still pending.
 
-Last updated: 2026-11-17 (A1-A5 complete; VM part 1 passed, elevated VM verification and A6 next)
+Last updated: 2026-11-28 (A1-A5 audit remediation committed, section 4.14; VM re-verification next, then A6)
 
 ## 1. Repository and scope
 
@@ -44,6 +44,7 @@ Environment notes:
 | A3 Service skeleton | Done, "done when" verified by smoke run + 56 tests |
 | A4 Worker sandbox + ScanScheduler | Done and VM-verified under the LocalSystem service (private worker desktop, D11): 40,159 files scanned, 0 worker failures |
 | A5 FileMonitor | Done and VM-verified: `Verify-A5.ps1` full run 23/23 (journal, initial scan, live changes, restart replay, cache rescan, journal reset, FAT32 USB); see section 5 |
+| A1-A5 audit remediation | High and Medium findings fixed with regression tests (section 4.14); builds 0 warnings; VM re-verification pending (section 5) |
 | A6-A14 | Not started (out of scope of this pass) |
 
 ## 4. Finished steps (log)
@@ -423,6 +424,101 @@ Fix from the VM full run (2026-11-28):
   reparse attribute without a readable tag is treated as a link (fail closed). Not covered by a
   unit test (needs a FAT volume); verified by the `-UsbDrive` check of `Verify-A5.ps1`.
 
+### 4.14 A1-A5 audit remediation (2026-11-28)
+
+A third-party audit of A1-A5 was checked finding by finding against the code, REV7.2 and IMPL.
+The valid High and Medium findings were fixed in five commits, each with regression tests.
+
+**Detection (commit `7388596`, `AuditFixTests.cs`).**
+
+- The normaliser no longer joins a separator next to a complete identifier (13 or more digits).
+  A row number, year or CVV written beside a NID or card cannot change its length and hide it.
+- The IBAN detector joins the printed groups itself ("EG38 0019 0005 ..."), including after
+  "EG". An IBAN followed by an extra digit is rejected.
+- Reversed digit runs (visual-order PDF output): the masked NID sample shows the logical last two
+  digits (REV7.2 9), and the canary matcher repairs reversed runs like the NID detector.
+- Word and DrawingML paragraphs keep tabs and line breaks as separators, so two numbers on either
+  side of a tab or Shift+Enter no longer merge.
+- Short Windows-1256 files are no longer misread as UTF-8 by the encoding probe.
+- `TypeDetector` needs a plausible BMP header, so text starting with "BM" is still scanned. A ZIP
+  named `.jpg` is reported as a type mismatch.
+- Keyword-gated detectors and the secrets detector honour `MinConfidence`.
+- `ZipGuard`: the size budget check cannot overflow with huge ZIP64 sizes, and an entry with a
+  zero compressed length counts as exceeding the compression ratio.
+
+**Trust (commit `5e66ab8`, `TrustAuditTests.cs`).**
+
+- `DelegatedVerifier` tries the key named in `signed_by` first and reports a mismatch when another
+  key signed the bundle. The header is read before the expiry check.
+- `TrustChain.AcceptNext` persists a manifest before adding it to the chain. A failed write
+  leaves the chain unchanged, so memory and disk cannot diverge.
+- A `backup` pin must be a string.
+- Base64 must be canonical, so the same key has exactly one encoding.
+- `TlsPinValidator` builds chains through intermediates the server presents, and treats a
+  `CryptographicException` as "not pinned".
+
+**Service crashes (commit `aab3d64`, `ServiceAuditTests.cs`).**
+
+- Policy inbox: an oversized or invalid bundle is logged and deleted. A locked or unreadable one
+  is kept for the next cycle (event 1205). The service no longer stops on either.
+- Removable media: a volume that vanishes or cannot be watched is skipped and retried (1622).
+  Every watcher cycle is guarded.
+- Column key: an undecryptable or wrong-length `column.key` is moved to `column.key.unreadable`
+  and replaced (1303). Rows sealed with the old key read as cache misses and are rescanned.
+- `SecureDirectories` refuses data directories that are junctions or symlinks.
+
+**Scanning (commit `343ff7c`).**
+
+- Files stream to the worker in 1 MiB chunks, which are zeroed after use. The service never
+  holds a whole file (REV7.2 3.2: under 100 MB). The hash comes first, and the file identity is
+  checked before and after the worker runs.
+- Long paths are opened with the `\\?\` prefix.
+- A job CPU-time kill (exit `0x718`) counts as a timeout, not a retryable failure.
+- A worker that runs out of memory while reading its job exits with "resource limit".
+- `CreateProcess` gets an explicit application name and a mutable command line. The worker
+  environment block is sorted, as Windows requires.
+- Label cache schema v2 adds `detection_config`, a fingerprint of the Detection assembly plus the
+  policy's detection settings. A policy or detector change makes old labels miss, so files are
+  re-labelled when next scanned. Cache hits rewrite the row only when something changed.
+
+**Monitoring (commit `b0e1f2d`, `MonitoringAuditTests.cs`).**
+
+- **Initial-scan scope (D12).** Fixed volumes are inventoried only in user profiles and
+  configured shared folders (REV7.2 4.3), not whole volumes.
+  - Profiles come from the `ProfilesDirectory` value in the ProfileList registry key, plus every
+    local, AD or Entra ID profile (`S-1-5-21-*`, `S-1-12-1-*`) stored elsewhere.
+  - Shared folders come from `Dlp:SharedFolders`, which accepts absolute local drive paths only;
+    UNC and relative entries are ignored with event 1604.
+  - Nested roots are walked once.
+  - Removable volumes are still inventoried whole.
+  - Journal monitoring still covers the whole volume, so a new or changed file anywhere outside
+    the exclusions is scanned.
+- **Background mode (D13).** Initial-priority files are read with the VeryLow I/O priority hint
+  on their handle and parsed by a worker in `BELOW_NORMAL_PRIORITY_CLASS`. Change-driven scans
+  keep normal priority.
+- **Journal re-creation (D14).** If the journal was deleted (`ERROR_JOURNAL_NOT_ACTIVE`), the
+  service creates it again with Windows' defaults (32 MB, 8 MB growth), at most once every
+  5 minutes (event 1614). It requests a rescan when a saved position existed. Before this change
+  monitoring of that volume stopped until a restart.
+- **Late fixed volumes.** The file monitor re-reads the volume list every minute. It follows
+  volumes mounted after start (VHD, late BitLocker unlock) and requests their initial scan, and
+  it drops vanished volumes.
+- **Drain race.** A rescan requested while a finished walk waits for the queue to drain cancels
+  the pending "done" mark. A volume being walked is never marked done.
+- `Verify-A5.ps1` gained three checks: a pre-existing file in a configured shared folder is
+  inventoried, a file outside the scope is not, and a journal deleted while the service runs is
+  re-created (1614) with monitoring resuming. These need an elevated run.
+
+**Policy (this commit, `PolicyTests.cs`).**
+
+- A destination sanctioned for a label also accepts uploads of lower labels (D15).
+- The exemption applies to the `browser_upload` channel only.
+- Pending files are never exempt (D16).
+
+Local test runs: Smart App Control blocked all three test assemblies on the development machine
+in this session (L1), so the complete suite (Detection, Trust and Service, including the new
+tests) runs on the VM. Debug and Release builds: 0 warnings, 0 errors.
+
 ## 5. Pending steps
 
 VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.404):
@@ -455,6 +551,18 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 2. Done 2026-11-27: `SymbolicLink_IsSkipped` passed elevated on the Windows 10 VM (L4).
 3. A6 onwards (server link, outbox drain, connector, OS policy, helper, installer): not started.
    Contracts C8 (tamper) and C9 (finding) are agent-side drafts for alignment with the server.
+4. **Next: re-verify the audit remediation (section 4.14) on the VM.**
+   1. Part 1: Debug and Release builds with 0 warnings, then all three test suites. The Service
+      suite has not run since the audit fixes: Smart App Control blocks it locally (L1).
+   2. `Verify-A5.ps1 -Quick -UsbDrive E: -IncludeJournalReset`, elevated. New checks: shared
+      folder inventoried, out-of-scope folder skipped, journal deleted while running re-created
+      (1614).
+   3. The full run without `-Quick`. The inventory of C: now covers only `C:\Users` and the
+      test folder, so expect it to be much shorter than the 68.9 min of row 2e.
+5. Installer (A12): create `%ProgramData%\Dlp` itself with the SYSTEM-only ACL, removing any
+   directory that existed before installation (L11). Expose `Dlp:SharedFolders` as an install
+   or policy setting.
+6. Optional: proactive re-labelling after a policy change (L12).
 
 ## 6. Decisions and options
 
@@ -471,6 +579,12 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 | D10 | Per-file verification through `dlpctl file` | (a) outbox deltas; (b) debug-only hook; (c) read-only admin command in all builds | (a) is moved by background findings; (c) is also useful for support, is admin-only, reads no content and changes nothing (REV7.2 6.5.4 allows read-only diagnostics) |
 | D9 | Fast VM verification via a Debug-only walk limit | (a) always wait for the full walk; (b) a config option in all builds; (c) Debug-only option | (a) costs hours per run; (b) would let a local admin silently narrow production scanning; (c) keeps Release behaviour fixed and is visible as event 1603 |
 | D11 | Workers run on a private desktop; the AppContainer gets read access to the service window station | (a) grant access to the shared session-0 desktop; (b) private named window station plus desktop; (c) private desktop on the existing station, plus a station ACE for this AppContainer only | (a) exposes every service's windows on that desktop; (b) needs SYSTEM (fails in tests as admin, error 5); (c) works for both, the worker reaches no other desktop, and the station access equals what Windows grants every AppContainer on WinSta0 |
+
+| D12 | Initial scan covers user profiles plus configured shared folders | (a) whole fixed volumes (A5 as first built); (b) profiles plus `Dlp:SharedFolders` | (b) is what REV7.2 4.3 specifies. It cuts the inventory to where user data lives, while journal monitoring still sees new files anywhere. Shared folders must be absolute local paths, so configuration cannot point the SYSTEM scanner at a network share |
+| D13 | Background mode = VeryLow I/O hint + below-normal worker | (a) idle priority class; (b) below normal; (c) no change | (a) can starve the worker into its 60 s wall-clock timeout on a busy machine, so files would end Pending. (b) yields to the user and still finishes. The walk thread already runs in `THREAD_MODE_BACKGROUND_BEGIN` |
+| D14 | Re-create a deleted change journal | (a) wait for a restart or an admin; (b) re-create it with Windows' defaults, throttled | Deleting the journal was a silent way to stop monitoring. (b) restores it within seconds and rescans what was missed. An admin can still delete it again, but every re-creation is logged (1614) |
+| D15 | A sanctioned destination covers its label and every lower label, for uploads only | (a) exact label only; (b) at or below, any channel; (c) at or below, upload only | (a) blocks an Internal file where a Confidential one is allowed, which is inconsistent. (b) would also exempt paste and print, but REV7.2 5.1 sanctions uploads only. (c) is consistent and no wider than the specification |
+| D16 | Pending files are never exempt and use `pending_action` (default: the rule's action) | (a) treat Pending like Internal; (b) fail closed | A Pending file could be anything (timeout, encrypted, too large), so (a) would let unscanned Secret data out. (b) never allows by default; administrators can soften a rule with `pending_action: warn` |
 
 ## 7. Known limitations
 
@@ -508,3 +622,17 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
   the moment of a crash can be missed until it changes again or the volume is rescanned. The same
   applies to the last Initial-priority file: the volume is marked done when the queue is empty,
   which can be while that file is still in the worker.
+- L11: if an administrator creates `%ProgramData%\Dlp` before the service first starts, files
+  planted inside it keep their own ACLs. The service tightens the directory ACL and refuses
+  junctions (section 4.14), but it does not audit every file it did not create. The installer
+  must create the directory (pending step 5).
+- L12: a policy or detector change does not rescan existing files. Their cached labels stop
+  matching the new detection fingerprint (schema v2), so each file is re-labelled the next time
+  it is scanned: on change or on `dlpctl rescan`. The scheduler never reuses an old-fingerprint
+  label. Lookups by file ID or hash (for the connector, A8) do not check the fingerprint yet; A8
+  must treat a stale fingerprint as a reason to rescan. A proactive rescan on policy change is
+  optional pending step 6.
+- L13: a re-created journal uses Windows' default size (32 MB). A custom size an administrator
+  had configured is not restored.
+- L14: the scan scope reads profile locations when a walk starts. A profile created later is
+  covered by journal monitoring at once, and by the inventory at the next rescan.
