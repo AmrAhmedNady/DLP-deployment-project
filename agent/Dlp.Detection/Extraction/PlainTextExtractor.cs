@@ -82,16 +82,20 @@ internal static class PlainTextExtractor
             return Encoding.BigEndianUnicode;
         }
 
-        // Trim a possibly truncated multi-byte sequence at the end of the probe before validating.
+        // Trim a multi-byte sequence the probe may have cut off. When the whole file fit in the
+        // probe nothing was cut, and a trailing lead byte means the file is not UTF-8.
         int end = n;
-        while (end > 0 && end > n - 3 && (p[end - 1] & 0xC0) == 0x80)
+        if (n == ProbeBytes)
         {
-            end--;
-        }
+            while (end > 0 && end > n - 3 && (p[end - 1] & 0xC0) == 0x80)
+            {
+                end--;
+            }
 
-        if (end > 0 && p[end - 1] >= 0xC0)
-        {
-            end--;
+            if (end > 0 && p[end - 1] >= 0xC0)
+            {
+                end--;
+            }
         }
 
         return System.Text.Unicode.Utf8.IsValid(p[..end])

@@ -4,6 +4,8 @@
 // normalised form (teh marbuta -> heh, alef variants -> alef) because they are matched against
 // normalised text.
 
+using System.Collections.Concurrent;
+
 namespace Dlp.Detection.Detectors;
 
 /// <summary>Keyword lists and context-window search.</summary>
@@ -12,7 +14,7 @@ public static class KeywordContext
     /// <summary>Keywords that indicate an identity number is nearby.</summary>
     public static readonly string[] IdentityKeywords =
     [
-        "الرقم القومي", "رقم قومي", "الرقم القومى", "بطاقه الرقم القومي", "رقم البطاقه",
+        "الرقم القومي", "رقم قومي", "بطاقه الرقم القومي", "رقم البطاقه",
         "بطاقه شخصيه", "تحقيق شخصيه", "هويه", "الهويه",
         "national id", "national number", "nid", "id number", "id no", "identity",
     ];
@@ -44,6 +46,9 @@ public static class KeywordContext
         "جواز سفر", "جواز السفر", "رقم الجواز", "passport",
     ];
 
+    /// <summary>Reversed forms of the (fixed) Arabic keywords, computed once.</summary>
+    private static readonly ConcurrentDictionary<string, string> ReversedKeywords = new(StringComparer.Ordinal);
+
     /// <summary>
     /// Returns true if any keyword appears within <paramref name="window"/> characters before or
     /// after the span [start, start+length). Comparison is ordinal and case-insensitive for
@@ -74,7 +79,7 @@ public static class KeywordContext
                 return true;
             }
 
-            if (includeReversed && ContainsArabic(keyword) && ContainsWord(context, Reverse(keyword)))
+            if (includeReversed && ContainsArabic(keyword) && ContainsWord(context, ReversedKeywords.GetOrAdd(keyword, Reverse)))
             {
                 return true;
             }

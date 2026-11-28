@@ -8,6 +8,8 @@ namespace Dlp.Detection.Detectors;
 /// <summary>Egyptian tax registration number: nine digits, reported only near a tax keyword.</summary>
 public sealed class TaxIdDetector : IDetector
 {
+    private const double Confidence = 0.5;
+
     /// <inheritdoc />
     public string Name => DetectorNames.TaxId;
 
@@ -16,6 +18,10 @@ public sealed class TaxIdDetector : IDetector
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(options);
+        if (Confidence < options.MinConfidence)
+        {
+            return [];
+        }
 
         var results = new List<DetectorMatch>();
         foreach (DigitRun run in DigitRuns.Find(text))
@@ -25,7 +31,7 @@ public sealed class TaxIdDetector : IDetector
                     KeywordContext.TaxKeywords, options.RepairReversedRuns))
             {
                 results.Add(new DetectorMatch(Name, run.Start, run.Length,
-                    DigitRuns.LastTwo(text.AsSpan(run.Start, run.Length)), 0.5));
+                    DigitRuns.LastTwo(text.AsSpan(run.Start, run.Length)), Confidence));
             }
         }
 
@@ -36,6 +42,8 @@ public sealed class TaxIdDetector : IDetector
 /// <summary>Passport number: one Latin letter followed by eight digits, reported only near a passport keyword.</summary>
 public sealed class PassportDetector : IDetector
 {
+    private const double Confidence = 0.5;
+
     /// <inheritdoc />
     public string Name => DetectorNames.Passport;
 
@@ -44,6 +52,10 @@ public sealed class PassportDetector : IDetector
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(options);
+        if (Confidence < options.MinConfidence)
+        {
+            return [];
+        }
 
         var results = new List<DetectorMatch>();
         foreach (DigitRun run in DigitRuns.Find(text))
@@ -57,7 +69,7 @@ public sealed class PassportDetector : IDetector
                     KeywordContext.PassportKeywords, options.RepairReversedRuns))
             {
                 results.Add(new DetectorMatch(Name, start, run.Length + 1,
-                    DigitRuns.LastTwo(text.AsSpan(run.Start, run.Length)), 0.5));
+                    DigitRuns.LastTwo(text.AsSpan(run.Start, run.Length)), Confidence));
             }
         }
 

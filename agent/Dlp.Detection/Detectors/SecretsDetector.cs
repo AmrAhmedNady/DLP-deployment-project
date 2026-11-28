@@ -13,6 +13,7 @@ namespace Dlp.Detection.Detectors;
 public sealed class SecretsDetector : IDetector
 {
     private const double EntropyThreshold = 3.5;
+    private const double EnvConfidence = 0.75;
     private const RegexOptions Options = RegexOptions.NonBacktracking | RegexOptions.CultureInvariant;
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(2);
 
@@ -49,10 +50,14 @@ public sealed class SecretsDetector : IDetector
         ArgumentNullException.ThrowIfNull(options);
 
         var results = new List<DetectorMatch>();
-        AddAll(results, AwsAccessKey, text, 0.95);
-        AddAll(results, GitHubToken, text, 0.95);
-        AddAll(results, Jwt, text, 0.8);
-        AddAll(results, PemPrivateKey, text, 0.99);
+        AddAll(results, AwsAccessKey, text, 0.95, options);
+        AddAll(results, GitHubToken, text, 0.95, options);
+        AddAll(results, Jwt, text, 0.8, options);
+        AddAll(results, PemPrivateKey, text, 0.99, options);
+        if (EnvConfidence < options.MinConfidence)
+        {
+            return results;
+        }
 
         foreach (Match m in EnvAssignment.Matches(text))
         {
@@ -60,7 +65,7 @@ public sealed class SecretsDetector : IDetector
             string value = m.Groups[2].Value;
             if (IsSecretKeyName(key) && ShannonEntropy(value) >= EntropyThreshold)
             {
-                results.Add(new DetectorMatch(Name, m.Groups[2].Index, value.Length, string.Empty, 0.75));
+                results.Add(new DetectorMatch(Name, m.Groups[2].Index, value.Length, string.Empty, EnvConfidence));
             }
         }
 
@@ -75,8 +80,14 @@ public sealed class SecretsDetector : IDetector
     /// <param name="regex">Expression to run.</param>
     /// <param name="text">Normalised text.</param>
     /// <param name="confidence">Confidence assigned to each match.</param>
-    private void AddAll(List<DetectorMatch> results, Regex regex, string text, double confidence)
+    /// <param name="options">Scan options (minimum confidence).</param>
+    private void AddAll(List<DetectorMatch> results, Regex regex, string text, double confidence, DetectionOptions options)
     {
+        if (confidence < options.MinConfidence)
+        {
+            return;
+        }
+
         foreach (Match m in regex.Matches(text))
         {
             results.Add(new DetectorMatch(Name, m.Index, m.Length, string.Empty, confidence));

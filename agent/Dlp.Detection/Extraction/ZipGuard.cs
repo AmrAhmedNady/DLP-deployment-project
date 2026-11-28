@@ -38,13 +38,16 @@ internal static class ZipGuard
 
             foreach (ZipArchiveEntry entry in zip.Entries)
             {
-                declaredTotal += entry.Length;
-                if (declaredTotal > remainingBytes)
+                // Comparing against the budget left (instead of adding first) cannot overflow, so
+                // huge ZIP64 sizes cannot wrap the total negative and enlarge the budget.
+                if (entry.Length < 0 || entry.CompressedLength < 0 || entry.Length > remainingBytes - declaredTotal)
                 {
                     return false;
                 }
 
-                if (entry.CompressedLength > 0 && entry.Length / entry.CompressedLength > options.MaxCompressionRatio)
+                declaredTotal += entry.Length;
+                if (entry.Length > 0 && (entry.CompressedLength == 0
+                    || entry.Length / entry.CompressedLength > options.MaxCompressionRatio))
                 {
                     return false;
                 }

@@ -2,6 +2,7 @@
 // Purpose: file type detection from magic bytes (REV7.2 4.1 step 1). The extension is never trusted:
 // a spreadsheet renamed to .jpg is scanned as a spreadsheet and the mismatch is reported.
 
+using System.Buffers.Binary;
 using System.IO.Compression;
 
 namespace Dlp.Detection.Extraction;
@@ -82,6 +83,7 @@ public static class TypeDetector
             FileKind.Xlsx => ext is not (".XLSX" or ".XLSM" or ".XLTX"),
             FileKind.Pptx => ext is not (".PPTX" or ".PPTM" or ".POTX"),
             FileKind.Image => ext is not (".PNG" or ".JPG" or ".JPEG" or ".GIF" or ".BMP" or ".TIF" or ".TIFF"),
+            FileKind.Zip => ext is not ".ZIP",
             _ => false,
         };
     }
@@ -125,9 +127,28 @@ public static class TypeDetector
         h.StartsWith((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47])
         || h.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xD8, 0xFF])
         || h.StartsWith("GIF8"u8)
-        || h.StartsWith("BM"u8)
+        || IsBitmap(h)
         || h.StartsWith((ReadOnlySpan<byte>)[0x49, 0x49, 0x2A, 0x00])
         || h.StartsWith((ReadOnlySpan<byte>)[0x4D, 0x4D, 0x00, 0x2A]);
+
+    /// <summary>
+    /// BMP needs more than its two-letter "BM" signature, otherwise any text starting with "BM"
+    /// would skip text scanning as an image: reserved bytes 6-9 are zero, the pixel offset lies
+    /// after the headers and the DIB header has one of the defined sizes.
+    /// </summary>
+    /// <param name="h">Leading bytes.</param>
+    /// <returns>True for a plausible BMP header.</returns>
+    private static bool IsBitmap(ReadOnlySpan<byte> h)
+    {
+        if (h.Length < 18 || !h.StartsWith("BM"u8) || BinaryPrimitives.ReadUInt32LittleEndian(h[6..]) != 0)
+        {
+            return false;
+        }
+
+        uint dibSize = BinaryPrimitives.ReadUInt32LittleEndian(h[14..]);
+        uint pixelOffset = BinaryPrimitives.ReadUInt32LittleEndian(h[10..]);
+        return dibSize is 12 or 40 or 52 or 56 or 64 or 108 or 124 && pixelOffset >= 14 + dibSize;
+    }
 
     /// <summary>
     /// Heuristic text test: UTF-16 BOM, or no NUL bytes and few control characters.

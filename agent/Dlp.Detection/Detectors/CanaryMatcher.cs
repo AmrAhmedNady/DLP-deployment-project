@@ -25,9 +25,25 @@ public sealed class CanaryMatcher : IDetector
         }
 
         var results = new List<DetectorMatch>();
+        Span<char> reversed = stackalloc char[14];
         foreach (DigitRun run in DigitRuns.Find(text))
         {
-            if (run.Length == 14 && options.CanarySha256.Contains(HashCandidate(text.AsSpan(run.Start, run.Length))))
+            if (run.Length != 14)
+            {
+                continue;
+            }
+
+            ReadOnlySpan<char> digits = text.AsSpan(run.Start, run.Length);
+            bool hit = options.CanarySha256.Contains(HashCandidate(digits));
+            if (!hit && options.RepairReversedRuns)
+            {
+                // Visual-order PDF output reverses digit runs (same repair as the NID detector).
+                digits.CopyTo(reversed);
+                reversed.Reverse();
+                hit = options.CanarySha256.Contains(HashCandidate(reversed));
+            }
+
+            if (hit)
             {
                 results.Add(new DetectorMatch(Name, run.Start, run.Length, string.Empty, 1.0));
             }

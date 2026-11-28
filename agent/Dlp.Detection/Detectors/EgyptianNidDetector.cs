@@ -34,9 +34,10 @@ public sealed class EgyptianNidDetector : IDetector
         ArgumentNullException.ThrowIfNull(options);
 
         var results = new List<DetectorMatch>();
+        Span<char> logical = stackalloc char[14];
         foreach (DigitRun run in DigitRuns.Find(text))
         {
-            if (run.Length != 14 || !IsCandidateValid(text.AsSpan(run.Start, run.Length), options))
+            if (run.Length != 14 || !TryGetLogicalDigits(text.AsSpan(run.Start, run.Length), options, logical))
             {
                 continue;
             }
@@ -57,8 +58,9 @@ public sealed class EgyptianNidDetector : IDetector
             confidence = Math.Clamp(confidence, 0, 1);
             if (confidence >= options.MinConfidence)
             {
-                results.Add(new DetectorMatch(Name, run.Start, run.Length,
-                    DigitRuns.LastTwo(text.AsSpan(run.Start, run.Length)), confidence));
+                // Last two digits of the number as written logically, never the century and birth
+                // year digits that a reversed run ends with (REV7.2 section 9).
+                results.Add(new DetectorMatch(Name, run.Start, run.Length, DigitRuns.LastTwo(logical), confidence));
             }
         }
 
@@ -69,12 +71,14 @@ public sealed class EgyptianNidDetector : IDetector
     /// Validates a 14-digit candidate as written and, when reversed-run repair is enabled, also
     /// in reverse order (visual-order PDF output).
     /// </summary>
-    /// <param name="digits">Fourteen ASCII digits.</param>
+    /// <param name="digits">Fourteen ASCII digits as they appear in the text.</param>
     /// <param name="options">Scan options.</param>
+    /// <param name="logical">Receives the digits in logical order when valid.</param>
     /// <returns>True if either orientation is structurally valid.</returns>
-    private static bool IsCandidateValid(ReadOnlySpan<char> digits, DetectionOptions options)
+    private static bool TryGetLogicalDigits(ReadOnlySpan<char> digits, DetectionOptions options, Span<char> logical)
     {
-        if (IsStructurallyValid(digits, options.Today))
+        digits.CopyTo(logical);
+        if (IsStructurallyValid(logical, options.Today))
         {
             return true;
         }
@@ -84,10 +88,8 @@ public sealed class EgyptianNidDetector : IDetector
             return false;
         }
 
-        Span<char> reversed = stackalloc char[14];
-        digits.CopyTo(reversed);
-        reversed.Reverse();
-        return IsStructurallyValid(reversed, options.Today);
+        logical.Reverse();
+        return IsStructurallyValid(logical, options.Today);
     }
 
     /// <summary>

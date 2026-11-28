@@ -117,8 +117,8 @@ public class DetectorTests
         Assert.Equal(Label.Internal, LabelResolver.Resolve(new Dictionary<string, int>(), thresholds));
     }
 
-    /// <summary>Normalised IBAN passes mod-97.</summary>
+    /// <summary>A valid IBAN passes mod-97.</summary>
     [Fact]
     public void Iban_Mod97() =>
-        Assert.Equal(1, EgyptianIbanDetector.Mod97(ArabicNormalizer.Normalize("EG38 0019 0005 0000 0000 2631 8000 2")));
+        Assert.Equal(1, EgyptianIbanDetector.Mod97("EG380019000500000000263180002"));
 }

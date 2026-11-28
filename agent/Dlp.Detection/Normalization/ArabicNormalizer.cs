@@ -107,11 +107,20 @@ public static class ArabicNormalizer
     internal const int CompleteNumberLength = 10;
 
     /// <summary>
+    /// Digit count at which a number is already a complete card or national ID (cards have at
+    /// least 13 digits, NIDs 14). A separator next to such a number is never removed, so a row
+    /// number, year or CVV written beside it cannot change its length.
+    /// </summary>
+    internal const int CompleteIdentifierLength = 13;
+
+    /// <summary>
     /// Removes a single separator character found between two ASCII digits and collapses runs
     /// of spaces to one space. Only single separators are removed, which joins "2900 1011 234567"
     /// or "4111 1111 1111 1111" while keeping numbers separated by two or more characters apart.
-    /// A separator between two groups of at least <see cref="CompleteNumberLength"/> digits is
-    /// kept because it separates two complete numbers rather than splitting one.
+    /// A separator is kept when it separates two complete numbers rather than splitting one:
+    /// between two groups of at least <see cref="CompleteNumberLength"/> digits, after
+    /// <see cref="CompleteIdentifierLength"/> joined digits, or before a group of that length.
+    /// Grouped IBANs exceed that length, so the IBAN detector joins its own groups.
     /// </summary>
     /// <param name="text">Mapped text.</param>
     /// <returns>Final normalised string.</returns>
@@ -126,7 +135,7 @@ public static class ArabicNormalizer
             if (IsDigitSeparator(c)
                 && i > 0 && i + 1 < length
                 && char.IsAsciiDigit(text[i - 1]) && char.IsAsciiDigit(text[i + 1])
-                && !(leftRun >= CompleteNumberLength && DigitRunFrom(text, i + 1) >= CompleteNumberLength))
+                && !SeparatesCompleteNumbers(leftRun, DigitRunFrom(text, i + 1)))
             {
                 // leftRun keeps counting: digits joined across a removed separator form one group.
                 continue;
@@ -145,18 +154,27 @@ public static class ArabicNormalizer
         return output.ToString();
     }
 
+    /// <summary>True when a separator between these digit groups must be kept.</summary>
+    /// <param name="left">Digits joined so far on the left.</param>
+    /// <param name="right">Digits on the right, capped at <see cref="CompleteIdentifierLength"/>.</param>
+    /// <returns>True to keep the separator.</returns>
+    private static bool SeparatesCompleteNumbers(int left, int right) =>
+        left >= CompleteIdentifierLength
+        || right >= CompleteIdentifierLength
+        || (left >= CompleteNumberLength && right >= CompleteNumberLength);
+
     /// <summary>
     /// Counts consecutive ASCII digits starting at <paramref name="start"/>, stopping at
-    /// <see cref="CompleteNumberLength"/> (only the threshold matters, which keeps the overall
+    /// <see cref="CompleteIdentifierLength"/> (only the thresholds matter, which keeps the overall
     /// normalisation linear).
     /// </summary>
     /// <param name="text">Mapped text.</param>
     /// <param name="start">First index to inspect.</param>
-    /// <returns>Digit count, capped at <see cref="CompleteNumberLength"/>.</returns>
+    /// <returns>Digit count, capped at <see cref="CompleteIdentifierLength"/>.</returns>
     private static int DigitRunFrom(StringBuilder text, int start)
     {
         int count = 0;
-        while (start + count < text.Length && count < CompleteNumberLength && char.IsAsciiDigit(text[start + count]))
+        while (start + count < text.Length && count < CompleteIdentifierLength && char.IsAsciiDigit(text[start + count]))
         {
             count++;
         }

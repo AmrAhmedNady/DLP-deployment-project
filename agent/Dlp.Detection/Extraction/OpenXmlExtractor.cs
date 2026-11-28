@@ -134,10 +134,38 @@ internal static class OpenXmlExtractor
                 OpenXmlElement? element = reader.LoadCurrentElement();
                 if (element is not null)
                 {
-                    context.Emit(element.InnerText);
+                    context.Emit(ParagraphText(element));
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Text of a paragraph with tabs and line breaks kept. InnerText would join the runs on
+    /// either side of a tab or Shift+Enter break, merging two numbers into one longer run.
+    /// </summary>
+    /// <param name="paragraph">Word or DrawingML paragraph.</param>
+    /// <returns>Paragraph text.</returns>
+    private static string ParagraphText(OpenXmlElement paragraph)
+    {
+        var text = new System.Text.StringBuilder();
+        foreach (OpenXmlElement node in paragraph.Descendants())
+        {
+            switch (node)
+            {
+                case OpenXmlLeafTextElement leaf:
+                    text.Append(leaf.Text);
+                    break;
+                case W.TabChar or W.PositionalTab:
+                    text.Append('\t');
+                    break;
+                case W.Break or W.CarriageReturn or A.Break:
+                    text.Append('\n');
+                    break;
+            }
+        }
+
+        return text.ToString();
     }
 
     /// <summary>Loads the workbook shared string table (bounded).</summary>

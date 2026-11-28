@@ -1,7 +1,8 @@
 // Dlp.Detection / Detectors/EgyptianIbanDetector.cs
 // Purpose: Egyptian IBAN detector (REV7.2 4.2): "EG", two check digits and 25 digits (29
-// characters), validated with ISO 13616 mod-97 == 1. Spaces between digit groups are already
-// removed by the normaliser.
+// characters), validated with ISO 13616 mod-97 == 1. The printed form groups the IBAN in blocks
+// of four ("EG38 0019 0005 ..."); the normaliser stops joining groups once a number reaches card
+// length, so this detector joins single separators itself, including one after "EG".
 
 namespace Dlp.Detection.Detectors;
 
@@ -9,6 +10,7 @@ namespace Dlp.Detection.Detectors;
 public sealed class EgyptianIbanDetector : IDetector
 {
     private const int DigitCount = 27;
+    private const double Confidence = 0.9;
 
     /// <inheritdoc />
     public string Name => DetectorNames.Iban;
@@ -18,7 +20,13 @@ public sealed class EgyptianIbanDetector : IDetector
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(options);
+        if (Confidence < options.MinConfidence)
+        {
+            return [];
+        }
 
+        var results = new List<DetectorMatch>();
+        Span<char> iban = stackalloc char[2 + DigitCount];
         for (int i = 0; i + 2 + DigitCount <= text.Length; i++)
         {
             if ((text[i] | 0x20) != 'e' || (text[i + 1] | 0x20) != 'g')
@@ -31,36 +39,64 @@ public sealed class EgyptianIbanDetector : IDetector
                 continue;
             }
 
-            int end = i + 2 + DigitCount;
-            if (!AllDigits(text.AsSpan(i + 2, DigitCount)) || (end < text.Length && char.IsAsciiDigit(text[end])))
+            iban[0] = text[i];
+            iban[1] = text[i + 1];
+            int end = ReadDigits(text, i + 2, iban[2..]);
+            if (end < 0 || Mod97(iban) != 1)
             {
                 continue;
             }
 
-            ReadOnlySpan<char> iban = text.AsSpan(i, 2 + DigitCount);
-            if (Mod97(iban) == 1)
-            {
-                yield return new DetectorMatch(Name, i, iban.Length, DigitRuns.LastTwo(iban), 0.9);
-                i = end - 1;
-            }
+            results.Add(new DetectorMatch(Name, i, end - i, DigitRuns.LastTwo(iban), Confidence));
+            i = end - 1;
         }
+
+        return results;
     }
 
-    /// <summary>Returns true if every character is an ASCII digit.</summary>
-    /// <param name="s">Characters to test.</param>
-    /// <returns>True when all are digits.</returns>
-    private static bool AllDigits(ReadOnlySpan<char> s)
+    /// <summary>
+    /// Reads exactly <paramref name="digits"/>.Length digits starting at <paramref name="start"/>,
+    /// skipping single separators between them (and one directly after "EG").
+    /// </summary>
+    /// <param name="text">Normalised text.</param>
+    /// <param name="start">Index just after "EG".</param>
+    /// <param name="digits">Receives the digits.</param>
+    /// <returns>Index after the last digit, or -1 when the text is not a complete IBAN.</returns>
+    private static int ReadDigits(string text, int start, Span<char> digits)
     {
-        foreach (char c in s)
+        int i = start;
+        if (i + 1 < text.Length && IsGroupSeparator(text[i]) && char.IsAsciiDigit(text[i + 1]))
         {
-            if (!char.IsAsciiDigit(c))
+            i++;
+        }
+
+        int count = 0;
+        while (count < digits.Length && i < text.Length)
+        {
+            char c = text[i];
+            if (char.IsAsciiDigit(c))
             {
-                return false;
+                digits[count++] = c;
+                i++;
+            }
+            else if (count > 0 && IsGroupSeparator(c) && i + 1 < text.Length && char.IsAsciiDigit(text[i + 1]))
+            {
+                i++;
+            }
+            else
+            {
+                break;
             }
         }
 
-        return true;
+        bool longer = i < text.Length && char.IsAsciiDigit(text[i]);
+        return count == digits.Length && !longer ? i : -1;
     }
+
+    /// <summary>Separators used between IBAN groups.</summary>
+    /// <param name="c">Character.</param>
+    /// <returns>True for space or hyphen.</returns>
+    private static bool IsGroupSeparator(char c) => c is ' ' or '-';
 
     /// <summary>
     /// Computes the ISO 13616 remainder: the first four characters are moved to the end, letters
