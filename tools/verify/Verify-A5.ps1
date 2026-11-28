@@ -307,8 +307,16 @@ if ($IncludeJournalReset) {
     Wait-Idle 600 | Out-Null
     $deletedAt = Get-Date
     & fsutil usn deletejournal /d C: | Out-Null
-    Add-Result 'Journal re-created by the service (1614)' (Wait-Until { (Get-DlpEvents @(1614) $deletedAt).Count -gt 0 } 300 5) ''
-    Add-Result 'C: has a change journal again' ((& fsutil usn queryjournal C: 2>&1 | Out-String) -match 'Usn Journal ID') ''
+    # Windows itself often re-creates the C: journal within a second or two (before the service's
+    # next poll), so the service may only see the loss (1612). Either path is correct; the detail
+    # says which one happened.
+    $journalBack = Wait-Until { (& fsutil usn queryjournal C: 2>&1 | Out-String) -match 'Usn Journal ID' } 300 5
+    Start-Sleep -Seconds 5
+    $created = (Get-DlpEvents @(1614) $deletedAt).Count
+    $lost = (Get-DlpEvents @(1612) $deletedAt).Count
+    $who = if ($created -gt 0) { 're-created by the service (1614)' } elseif ($lost -gt 0) { 'loss detected (1612); Windows re-created the journal first' } else { 'no 1612/1614 event' }
+    Add-Result 'Journal deletion handled (1614, or 1612 if Windows re-created it first)' ($created -gt 0 -or $lost -gt 0) $who
+    Add-Result 'C: has a change journal again' $journalBack ''
     Wait-Idle ($InitialScanTimeoutMinutes * 60) | Out-Null
     Add-Content -Path $file -Value 'National ID: 29001011234568'
     Add-Result 'Monitoring resumes on the re-created journal' (Wait-Until { Test-Labelled $file } 30) (Format-Entry $file)
@@ -317,12 +325,17 @@ if ($IncludeJournalReset) {
 if ($UsbDrive) {
     Write-Step "Removable media on $UsbDrive"
     $root = $UsbDrive.TrimEnd('\') + '\'
-    Add-Result 'Removable volume watched' (Wait-Until { (Get-Status).Removable -match [regex]::Escape($root) } 15) "removable: [$((Get-Status).Removable)]"
-    Wait-Idle 600 | Out-Null
-    $usbFile = Join-Path $root 'dlp-a5-usb.txt'
-    Set-Content -Path $usbFile -Value $NidText -Encoding UTF8
-    Add-Result 'File copied to USB labelled within 30 s' (Wait-Until { Test-Labelled $usbFile } 30) (Format-Entry $usbFile)
-    Remove-Item $usbFile -Force
+    if (-not (Test-Path -LiteralPath $root)) {
+        Add-Result 'Removable drive present' $false "$root does not exist: attach the stick (VM USB passthrough) and check its letter"
+    }
+    else {
+        Add-Result 'Removable volume watched' (Wait-Until { (Get-Status).Removable -match [regex]::Escape($root) } 15) "removable: [$((Get-Status).Removable)]"
+        Wait-Idle 600 | Out-Null
+        $usbFile = [IO.Path]::Combine($root, 'dlp-a5-usb.txt')
+        Set-Content -Path $usbFile -Value $NidText -Encoding UTF8
+        Add-Result 'File copied to USB labelled within 30 s' (Wait-Until { Test-Labelled $usbFile } 30) (Format-Entry $usbFile)
+        Remove-Item $usbFile -Force
+    }
 }
 
 Write-Step 'Summary'

@@ -534,6 +534,8 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 | 2c. `Verify-A5.ps1 -UsbDrive E: -IncludeJournalReset` full walk at `3fac407` | 22/23 PASS. Initial inventory of C: 60.9 min (33,880 files walked, 33,922 scanned, 0 worker failures, outbox 1,008); rescan 99.8% cache hits in 0.4 min; journal reset recovered. **FAIL: file on the USB stick not labelled (`open io_error`)**: FAT/exFAT do not implement `FileAttributeTagInfo`, so `ScanFile.TryOpen` rejected every removable file. Fixed in `a8314f9` (section 4.13). The VM restarted afterwards for Windows Update (now build 19045.6456) | 2026-11-28 |
 | 2d. Part 1 and `Verify-A5.ps1 -Quick -UsbDrive E:` at `a00ea3c` (FAT32 stick) | PASS: 259/259 tests; 20/20 checks, including "File copied to USB labelled within 30 s" (entry current, Confidential). FAT/exFAT fix verified | 2026-11-28 |
 | 2e. Final full run `Verify-A5.ps1 -UsbDrive E: -IncludeJournalReset` at `3ca6b3f` | **PASS, 23/23.** Initial inventory of C: 68.9 min (40,101 walked, 40,159 scanned, 0 worker failures, outbox 1,510); rescan 99.9% cache hits in 0.5 min; journal reset recovered; FAT32 USB file labelled. Transcript `C:\DlpVerify-full2.txt` on the VM | 2026-11-28 |
+| 4a. Audit remediation, Part 1 at `7e5eec2` | PASS: Debug and Release builds 0 warnings; **314/314 tests** (Detection, Trust, Service including all new audit tests) | 2026-11-28 |
+| 4b. Audit remediation, `Verify-A5.ps1 -Quick -UsbDrive E: -IncludeJournalReset` at `7e5eec2` | 26/28 checks PASS: the shared-folder inventory, the out-of-scope skip, journal reset and monitoring after a running deletion all pass. Two FAILs were problems in the script, not the agent. (1) "re-created by the service (1614)": Windows re-created the C: journal before the service's next poll, so the service saw only the loss (the journal was back and monitoring resumed). The check now accepts 1614 or 1612 and says which happened. (2) No `E:` drive was attached, so the script crashed in `Join-Path`; it now reports a missing drive and continues to the summary. Rerun pending | 2026-11-28 |
 | 3. Manual checks (Process Explorer, logs, ACLs, symlink) | After the full run: `%ProgramData%\Dlp` ACL is `NT AUTHORITY\SYSTEM:(OI)(CI)(F)` only (an elevated admin gets access denied; read via a one-off SYSTEM scheduled task); no file paths in the logs or in the last 300 Dlp events. Symlink skip verified by `SymbolicLink_IsSkipped` (row 1b). Process Explorer check of the worker pending | 2026-11-28 |
 
 1. Done 2026-11-28 (row 2e above; only the optional Process Explorer look at a worker remains).
@@ -632,7 +634,9 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
   label. Lookups by file ID or hash (for the connector, A8) do not check the fingerprint yet; A8
   must treat a stale fingerprint as a reason to rescan. A proactive rescan on policy change is
   optional pending step 6.
-- L13: a re-created journal uses Windows' default size (32 MB). A custom size an administrator
+- L13: the service's own journal re-creation (1614) has no VM evidence yet: on Windows 10 the
+  system re-creates the C: journal faster than the service polls. It can be exercised on a data
+  volume that Windows does not journal by itself. A re-created journal uses Windows' default size (32 MB). A custom size an administrator
   had configured is not restored.
 - L14: the scan scope reads profile locations when a walk starts. A profile created later is
   covered by journal monitoring at once, and by the inventory at the next rescan.
