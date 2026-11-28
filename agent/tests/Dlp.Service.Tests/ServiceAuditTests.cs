@@ -103,6 +103,58 @@ public sealed class ServiceAuditTests : IDisposable
         Assert.Empty(reopened.FindByHash(file.Sha256));
     }
 
+    /// <summary>A file deeper than MAX_PATH opens without the machine-wide long-path setting.</summary>
+    [Fact]
+    public void ScanFile_LongPath_Opens()
+    {
+        string directory = Path.GetDirectoryName(_env.WriteUserFile("anchor.txt", []))!;
+        for (int i = 0; directory.Length < 300; i++)
+        {
+            directory = Path.Combine(directory, "deep-folder-" + i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "report.txt");
+        File.WriteAllText(path, "content");
+
+        Assert.Equal(OpenStatus.Opened, ScanFile.TryOpen(path, out ScanFile? file));
+        using (file)
+        {
+            Assert.Equal(7, file!.Identity.Size);
+        }
+    }
+
+    /// <summary>The worker environment block is sorted case-insensitively, as CreateProcess requires.</summary>
+    [Fact]
+    public void WorkerEnvironment_IsSorted()
+    {
+        string[] names = [.. WorkerSandbox.BuildEnvironment(256L * 1024 * 1024)
+            .Split('\0', StringSplitOptions.RemoveEmptyEntries)
+            .Select(v => v[..v.IndexOf('=', StringComparison.Ordinal)])];
+        Assert.Equal(names.Order(StringComparer.OrdinalIgnoreCase), names);
+        Assert.Contains("DOTNET_GCHeapHardLimit", names);
+    }
+
+    /// <summary>A new policy makes cached labels stale, so the file is analysed again.</summary>
+    [Fact]
+    public async Task PolicyChange_InvalidatesCachedLabel()
+    {
+        var sandbox = new FakeSandbox();
+        PolicyStore policy = _env.LoadPolicy();
+        var scheduler = new ScanScheduler(new ScanQueue(), sandbox, _env.Cache, _env.Protector, policy, new AgentState(_env.Time),
+            _env.Time, new ScanSchedulerOptions { RetryDelay = TimeSpan.Zero }, NullLogger<ScanScheduler>.Instance);
+        string path = _env.WriteUserFile("memo.txt", "memo"u8.ToArray());
+
+        Assert.Equal(ScanDisposition.Scanned, await scheduler.ScanFileAsync(path, CancellationToken.None));
+        Assert.Equal(ScanDisposition.Cached, await scheduler.ScanFileAsync(path, CancellationToken.None));
+
+        _env.DropInInbox("policy/v1");
+        Assert.True(policy.ProcessInbox());
+        Assert.Equal(ScanDisposition.Scanned, await scheduler.ScanFileAsync(path, CancellationToken.None));
+        Assert.Equal(ScanDisposition.Cached, await scheduler.ScanFileAsync(path, CancellationToken.None));
+        Assert.Equal(2, sandbox.Jobs.Count);
+    }
+
     /// <summary>A data directory planted as a junction is refused.</summary>
     [Fact]
     public void DataDirectory_Junction_IsRefused()

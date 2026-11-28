@@ -60,6 +60,12 @@ public sealed record CachedFile
 
     /// <summary>Last time the file was seen (Unix seconds).</summary>
     public long LastSeen { get; init; }
+
+    /// <summary>
+    /// Fingerprint of the detection settings (engine version, thresholds, canaries, limits) the
+    /// label was computed with; a different fingerprint makes the entry stale.
+    /// </summary>
+    public string DetectionConfig { get; init; } = string.Empty;
 }
 
 /// <summary>One queued telemetry record.</summary>
@@ -73,8 +79,8 @@ public sealed record OutboxRecord(long Id, string Kind, byte[] Payload, long Cre
 /// <summary>SQLite-backed label cache.</summary>
 public sealed class LabelCache
 {
-    private const int SchemaVersion = 1;
-    private const string SetSchemaVersionSql = "PRAGMA user_version = 1;";
+    private const int SchemaVersion = 2;
+    private const string SetSchemaVersionSql = "PRAGMA user_version = 2;";
     private const string PathColumn = "files.path_enc";
     private const string NameColumn = "files.name_enc";
 
@@ -129,6 +135,7 @@ public sealed class LabelCache
                 name_enc      BLOB    NOT NULL,
                 first_seen    INTEGER NOT NULL,
                 last_seen     INTEGER NOT NULL,
+                detection_config TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (volume_serial, file_id)
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS ix_files_sha256 ON files (sha256);
@@ -150,6 +157,14 @@ public sealed class LabelCache
                 value TEXT NOT NULL
             );
             """, tx);
+
+        // v1 -> v2: rows written before the detection fingerprint existed match no fingerprint,
+        // so each file is analysed again under the current policy on its next scan request.
+        if (version == 1)
+        {
+            Execute(connection, "ALTER TABLE files ADD COLUMN detection_config TEXT NOT NULL DEFAULT '';", tx);
+        }
+
         Execute(connection, SetSchemaVersionSql, tx);
         tx.Commit();
     }
@@ -165,14 +180,16 @@ public sealed class LabelCache
         using SqliteCommand command = connection.CreateCommand();
         command.CommandText = """
             INSERT INTO files (volume_serial, file_id, size, last_write, usn, sha256, label, state, file_type,
-                               reasons, path_enc, name_enc, first_seen, last_seen)
-            VALUES ($vol, $fid, $size, $lw, $usn, $sha, $label, $state, $type, $reasons, $path, $name, $seen, $seen)
+                               reasons, path_enc, name_enc, first_seen, last_seen, detection_config)
+            VALUES ($vol, $fid, $size, $lw, $usn, $sha, $label, $state, $type, $reasons, $path, $name, $seen, $seen, $cfg)
             ON CONFLICT (volume_serial, file_id) DO UPDATE SET
                 size = excluded.size, last_write = excluded.last_write, usn = excluded.usn,
                 sha256 = excluded.sha256, label = excluded.label, state = excluded.state,
                 file_type = excluded.file_type, reasons = excluded.reasons,
-                path_enc = excluded.path_enc, name_enc = excluded.name_enc, last_seen = excluded.last_seen;
+                path_enc = excluded.path_enc, name_enc = excluded.name_enc, last_seen = excluded.last_seen,
+                detection_config = excluded.detection_config;
             """;
+        command.Parameters.AddWithValue("$cfg", file.DetectionConfig);
         command.Parameters.AddWithValue("$vol", file.VolumeSerial);
         command.Parameters.AddWithValue("$fid", file.FileId);
         command.Parameters.AddWithValue("$size", file.Size);
@@ -191,23 +208,29 @@ public sealed class LabelCache
 
     /// <summary>
     /// Returns the cached entry only if every part of the cache key still matches (size,
-    /// last-write time and USN); otherwise the file must be re-hashed (REV7.2 4.3).
+    /// last-write time and USN) and the label was computed with the same detection settings;
+    /// otherwise the file must be re-hashed and analysed (REV7.2 4.3).
     /// </summary>
     /// <param name="volumeSerial">Volume serial.</param>
     /// <param name="fileId">File ID.</param>
     /// <param name="size">Current size.</param>
     /// <param name="lastWriteUtcTicks">Current last-write time.</param>
     /// <param name="usn">Current USN.</param>
+    /// <param name="detectionConfig">Fingerprint of the current detection settings.</param>
     /// <returns>The entry, or null on a miss or stale key.</returns>
-    public CachedFile? TryGetFresh(long volumeSerial, byte[] fileId, long size, long lastWriteUtcTicks, long usn)
+    public CachedFile? TryGetFresh(long volumeSerial, byte[] fileId, long size, long lastWriteUtcTicks, long usn,
+        string detectionConfig = "")
     {
         ArgumentNullException.ThrowIfNull(fileId);
+        ArgumentNullException.ThrowIfNull(detectionConfig);
         using SqliteConnection connection = Open();
         using SqliteCommand command = connection.CreateCommand();
         command.CommandText = """
             SELECT * FROM files
-            WHERE volume_serial = $vol AND file_id = $fid AND size = $size AND last_write = $lw AND usn = $usn;
+            WHERE volume_serial = $vol AND file_id = $fid AND size = $size AND last_write = $lw AND usn = $usn
+              AND detection_config = $cfg;
             """;
+        command.Parameters.AddWithValue("$cfg", detectionConfig);
         command.Parameters.AddWithValue("$vol", volumeSerial);
         command.Parameters.AddWithValue("$fid", fileId);
         command.Parameters.AddWithValue("$size", size);
@@ -432,6 +455,7 @@ public sealed class LabelCache
         Name = _protector.Unprotect(NameColumn, (byte[])r["name_enc"]),
         FirstSeen = r.GetInt64(r.GetOrdinal("first_seen")),
         LastSeen = r.GetInt64(r.GetOrdinal("last_seen")),
+        DetectionConfig = r.GetString(r.GetOrdinal("detection_config")),
     };
 
     /// <summary>Executes a constant SQL statement (never built from data).</summary>

@@ -50,10 +50,13 @@ internal sealed class FakeSandbox : IWorkerSandbox
 
     public void Then(WorkerOutcomeKind kind) => _script.Enqueue((_, _) => new WorkerOutcome(kind, null, "scripted"));
 
-    public Task<WorkerOutcome> RunAsync(WorkerJob job, ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
+    public async Task<WorkerOutcome> RunAsync(WorkerJob job, WorkerContentWriter writeContent, CancellationToken cancellationToken)
     {
         Jobs.Add(job);
-        return Task.FromResult((_script.Count > 0 ? _script.Dequeue() : Fallback)(job, content));
+        using var received = new MemoryStream();
+        await writeContent(received, cancellationToken);
+        Assert.Equal(job.ContentLength, received.Length);
+        return (_script.Count > 0 ? _script.Dequeue() : Fallback)(job, received.ToArray());
     }
 }
 

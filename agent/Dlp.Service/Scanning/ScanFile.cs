@@ -103,7 +103,7 @@ public sealed class ScanFile : IDisposable
             return OpenStatus.RejectedPath;
         }
 
-        SafeFileHandle handle = FileNative.CreateFile(path, FileNative.GenericRead, FileNative.FileShareAll, 0,
+        SafeFileHandle handle = FileNative.CreateFile(ExtendedPath(path), FileNative.GenericRead, FileNative.FileShareAll, 0,
             FileNative.OpenExisting, FileNative.FlagOpenReparsePoint | FileNative.FlagSequentialScan, 0);
         if (handle.IsInvalid)
         {
@@ -164,6 +164,15 @@ public sealed class ScanFile : IDisposable
     }
 
     /// <summary>
+    /// Adds the <c>\\?\</c> prefix so paths longer than MAX_PATH open without the machine-wide
+    /// LongPathsEnabled setting. Only called after <see cref="IsPlainLocalPath"/>, which guarantees
+    /// the path is already fully normalised, so skipping Win32 normalisation changes nothing.
+    /// </summary>
+    /// <param name="path">Validated drive-letter path.</param>
+    /// <returns>Extended-length path.</returns>
+    private static string ExtendedPath(string path) => @"\\?\" + path;
+
+    /// <summary>
     /// Applies the directory, reparse and not-local rules. For a non-surrogate reparse point the
     /// handle is replaced by a normal open of the same file ID.
     /// </summary>
@@ -207,7 +216,7 @@ public sealed class ScanFile : IDisposable
         }
 
         // Cloud and dedup files must be read through their filter, i.e. without OPEN_REPARSE_POINT.
-        SafeFileHandle followed = FileNative.CreateFile(path, FileNative.GenericRead, FileNative.FileShareAll, 0,
+        SafeFileHandle followed = FileNative.CreateFile(ExtendedPath(path), FileNative.GenericRead, FileNative.FileShareAll, 0,
             FileNative.OpenExisting, FileNative.FlagSequentialScan, 0);
         if (followed.IsInvalid)
         {

@@ -46,9 +46,29 @@ public static class WorkerFraming
             throw new ArgumentException("ContentLength must match the content.", nameof(job));
         }
 
-        await WriteMessageAsync(output, job, MaxJobHeaderBytes, cancellationToken).ConfigureAwait(false);
+        await WriteJobHeaderAsync(output, job, cancellationToken).ConfigureAwait(false);
         await output.WriteAsync(content, cancellationToken).ConfigureAwait(false);
         await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Writes only the job header; the caller then streams exactly <c>ContentLength</c> bytes, so
+    /// large files never have to be held in memory by the sender.
+    /// </summary>
+    /// <param name="output">Worker stdin.</param>
+    /// <param name="job">Header.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    /// <returns>A task completing when the header is written.</returns>
+    public static Task WriteJobHeaderAsync(Stream output, WorkerJob job, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(job);
+        if (job.ContentLength < 0 || job.ContentLength > MaxContentBytes)
+        {
+            throw new ArgumentException("ContentLength is out of range.", nameof(job));
+        }
+
+        return WriteMessageAsync(output, job, MaxJobHeaderBytes, cancellationToken);
     }
 
     /// <summary>Reads the job header and exactly <c>ContentLength</c> content bytes.</summary>

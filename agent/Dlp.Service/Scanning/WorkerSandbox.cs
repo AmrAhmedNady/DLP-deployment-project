@@ -48,15 +48,38 @@ public enum WorkerOutcomeKind
 /// <param name="Detail">Short diagnostic (exit code or error type), never file content.</param>
 public sealed record WorkerOutcome(WorkerOutcomeKind Kind, WorkerResult? Result, string Detail);
 
+/// <summary>Writes exactly <c>WorkerJob.ContentLength</c> file bytes to the worker's stdin.</summary>
+/// <param name="destination">Worker stdin.</param>
+/// <param name="cancellationToken">Cancellation (fires on the per-file timeout too).</param>
+/// <returns>A task completing when every byte is written.</returns>
+public delegate Task WorkerContentWriter(Stream destination, CancellationToken cancellationToken);
+
 /// <summary>Runs the parser worker on one file.</summary>
 public interface IWorkerSandbox
 {
-    /// <summary>Runs one job.</summary>
+    /// <summary>Runs one job, streaming the content so the service never buffers whole files.</summary>
     /// <param name="job">Job header (ContentLength set).</param>
-    /// <param name="content">File bytes.</param>
+    /// <param name="writeContent">Writes the file bytes after the header.</param>
     /// <param name="cancellationToken">Service stopping token.</param>
     /// <returns>The outcome; never throws for worker misbehaviour.</returns>
-    Task<WorkerOutcome> RunAsync(WorkerJob job, ReadOnlyMemory<byte> content, CancellationToken cancellationToken);
+    Task<WorkerOutcome> RunAsync(WorkerJob job, WorkerContentWriter writeContent, CancellationToken cancellationToken);
+}
+
+/// <summary>Convenience overloads for in-memory content (tests and small payloads).</summary>
+public static class WorkerSandboxExtensions
+{
+    /// <summary>Runs one job whose content is already in memory.</summary>
+    /// <param name="sandbox">Sandbox.</param>
+    /// <param name="job">Job header (ContentLength set).</param>
+    /// <param name="content">File bytes.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    /// <returns>The outcome.</returns>
+    public static Task<WorkerOutcome> RunAsync(
+        this IWorkerSandbox sandbox, WorkerJob job, ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sandbox);
+        return sandbox.RunAsync(job, (stream, ct) => stream.WriteAsync(content, ct).AsTask(), cancellationToken);
+    }
 }
 
 /// <summary>Sandbox limits and the worker location.</summary>
@@ -80,6 +103,9 @@ public sealed class WorkerSandboxOptions
 public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
 {
     private const uint KilledExitCode = 0xDEAD;
+
+    /// <summary>Exit status Windows uses when the job's per-process CPU-time limit ends the process (ERROR_NOT_ENOUGH_QUOTA).</summary>
+    private const uint CpuTimeLimitExitCode = 0x718;
 
     private static readonly Lock WindowStationGate = new();
     private static readonly SecurityIdentifier AllApplicationPackages = new("S-1-15-2-1");
@@ -116,9 +142,10 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
     public SecurityIdentifier ContainerSid { get; }
 
     /// <inheritdoc />
-    public async Task<WorkerOutcome> RunAsync(WorkerJob job, ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
+    public async Task<WorkerOutcome> RunAsync(WorkerJob job, WorkerContentWriter writeContent, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(writeContent);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         using SafeJobHandle jobHandle = CreateJob();
@@ -150,7 +177,7 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
 
             WorkerResult? result = null;
             string detail = "ok";
-            Task write = WriteJobAsync(stdin, job, content, timeout.Token);
+            Task write = WriteJobAsync(stdin, job, writeContent, timeout.Token);
             try
             {
                 result = await WorkerFraming.ReadResultAsync(stdout, timeout.Token).ConfigureAwait(false);
@@ -203,7 +230,7 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
     private WorkerOutcome Classify(uint exitCode, WorkerResult? result, string detail, ulong peakMemory, bool timedOut)
     {
         string exit = "exit:0x" + exitCode.ToString("X", CultureInfo.InvariantCulture);
-        if (timedOut && exitCode == KilledExitCode)
+        if ((timedOut && exitCode == KilledExitCode) || exitCode == CpuTimeLimitExitCode)
         {
             return new WorkerOutcome(WorkerOutcomeKind.Timeout, null, exit);
         }
@@ -226,14 +253,16 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
     /// <summary>Writes the job and closes stdin so the worker sees end of input.</summary>
     /// <param name="stdin">Pipe to the worker.</param>
     /// <param name="job">Header.</param>
-    /// <param name="content">Bytes.</param>
+    /// <param name="writeContent">Streams the bytes.</param>
     /// <param name="cancellationToken">Cancellation.</param>
     /// <returns>A task.</returns>
-    private static async Task WriteJobAsync(Stream stdin, WorkerJob job, ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
+    private static async Task WriteJobAsync(Stream stdin, WorkerJob job, WorkerContentWriter writeContent, CancellationToken cancellationToken)
     {
         try
         {
-            await WorkerFraming.WriteJobAsync(stdin, job, content, cancellationToken).ConfigureAwait(false);
+            await WorkerFraming.WriteJobHeaderAsync(stdin, job, cancellationToken).ConfigureAwait(false);
+            await writeContent(stdin, cancellationToken).ConfigureAwait(false);
+            await stdin.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -333,14 +362,16 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
                 AttributeList = attributes,
             };
 
-            string commandLine = "\"" + _options.WorkerPath + "\"";
+            // CreateProcessW may write into lpCommandLine, so it gets its own mutable buffer; the
+            // explicit application name stops any search-path interpretation of the command line.
+            char[] commandLine = ("\"" + _options.WorkerPath + "\"\0").ToCharArray();
             var info = new ProcessInformation();
-            fixed (char* cmd = commandLine + "\0")
+            fixed (char* cmd = commandLine)
             fixed (char* env = _environment)
             fixed (char* desktop = _desktopPath + "\0")
             {
                 startup.StartupInfo.Desktop = (nint)desktop;
-                Check(SandboxNative.CreateProcess(null, cmd, 0, 0, inheritHandles: true,
+                Check(SandboxNative.CreateProcess(_options.WorkerPath, cmd, 0, 0, inheritHandles: true,
                     SandboxNative.CreateSuspended | SandboxNative.DetachedProcess | SandboxNative.ExtendedStartupInfoPresent
                         | SandboxNative.CreateUnicodeEnvironment,
                     env, Path.GetDirectoryName(_options.WorkerPath), &startup, &info));
@@ -562,28 +593,37 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
 
     /// <summary>
     /// Builds the worker environment block: only what the .NET host needs, plus a GC heap limit
-    /// below the job limit so allocation failures surface as OutOfMemoryException.
+    /// below the job limit so allocation failures surface as OutOfMemoryException. Variables are
+    /// sorted case-insensitively, as CreateProcess requires of a caller-supplied block.
     /// </summary>
     /// <param name="memoryLimit">Job memory limit.</param>
     /// <returns>Double-NUL-terminated block.</returns>
-    private static string BuildEnvironment(long memoryLimit)
+    internal static string BuildEnvironment(long memoryLimit)
     {
         string dotnetRoot = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
         long heapLimit = memoryLimit * 3 / 4;
-        var block = new StringBuilder();
-
-        // CreateProcess redirects these to the container's private folder and fails with
-        // ERROR_ENVVAR_NOT_FOUND when the block lacks them.
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string temp = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
-        block.Append("LOCALAPPDATA=").Append(localAppData).Append('\0');
-        block.Append("TEMP=").Append(temp).Append('\0');
-        block.Append("TMP=").Append(temp).Append('\0');
-        block.Append("SystemRoot=").Append(Environment.GetFolderPath(Environment.SpecialFolder.Windows)).Append('\0');
-        block.Append("DOTNET_ROOT=").Append(dotnetRoot).Append('\0');
-        block.Append("DOTNET_EnableDiagnostics=0\0");
-        block.Append("DOTNET_gcServer=0\0");
-        block.Append("DOTNET_GCHeapHardLimit=0x").Append(heapLimit.ToString("X", CultureInfo.InvariantCulture)).Append('\0');
+
+        // CreateProcess redirects LOCALAPPDATA, TEMP and TMP to the container's private folder and
+        // fails with ERROR_ENVVAR_NOT_FOUND when the block lacks them.
+        var variables = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["LOCALAPPDATA"] = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            ["TEMP"] = temp,
+            ["TMP"] = temp,
+            ["SystemRoot"] = Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            ["DOTNET_ROOT"] = dotnetRoot,
+            ["DOTNET_EnableDiagnostics"] = "0",
+            ["DOTNET_gcServer"] = "0",
+            ["DOTNET_GCHeapHardLimit"] = "0x" + heapLimit.ToString("X", CultureInfo.InvariantCulture),
+        };
+
+        var block = new StringBuilder();
+        foreach ((string name, string value) in variables)
+        {
+            block.Append(name).Append('=').Append(value).Append('\0');
+        }
+
         block.Append('\0');
         return block.ToString();
     }

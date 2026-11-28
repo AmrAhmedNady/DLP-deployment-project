@@ -34,6 +34,10 @@ internal static class Program
         {
             return WorkerFraming.ExitBadJob;
         }
+        catch (OutOfMemoryException)
+        {
+            return WorkerFraming.ExitResourceLimit;
+        }
 
         try
         {

@@ -8,7 +8,9 @@
 //   field, its hash must equal the service's own, and a flag can only raise its label;
 // - failures never mark content clean: timeout, resource limit, worker failure and oversize all
 //   end as Pending with a reason, so the policy's pending action applies;
-// - file bytes stay in service memory only for the duration of one scan and are wiped after;
+// - file bytes pass through the service in 1 MiB chunks (hash, then stream to the worker) that
+//   are wiped after use; whole files are never buffered (REV7.2 3.2 memory budget);
+// - a cached label is reused only if it was computed with the same detection settings;
 // - paths are never logged (the Event Log is readable by users) and are stored encrypted.
 
 using System.Globalization;
@@ -21,6 +23,7 @@ using Dlp.Service.Cache;
 using Dlp.Service.Hosting;
 using Dlp.Service.Infrastructure;
 using Dlp.Service.Policy;
+using Google.Protobuf;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -105,6 +108,7 @@ public sealed partial class ScanScheduler : BackgroundService
     public const string FindingPathColumn = "outbox.finding.path";
 
     private const int HashChunkBytes = 1024 * 1024;
+    private const long LastSeenRefreshSeconds = 24 * 60 * 60;
     private const int MaxResultDetectors = 32;
     private const int MaxResultReasons = 64;
     private const int MaxReasonLength = 64;
@@ -124,6 +128,7 @@ public sealed partial class ScanScheduler : BackgroundService
     private readonly TimeProvider _time;
     private readonly ScanSchedulerOptions _options;
     private readonly ILogger<ScanScheduler> _logger;
+    private volatile DetectionFingerprint? _detectionConfig;
 
     /// <summary>Creates the scheduler.</summary>
     /// <param name="queue">Input queue.</param>
@@ -178,20 +183,28 @@ public sealed partial class ScanScheduler : BackgroundService
         using (file)
         {
             FileIdentity identity = file!.Identity;
+            string config = DetectionConfig(_policy.Effective);
             CachedFile? cached = _cache.TryGetFresh(identity.VolumeSerial, identity.FileId, identity.Size,
-                identity.LastWriteUtcTicks, identity.Usn);
+                identity.LastWriteUtcTicks, identity.Usn, config);
             if (cached is not null)
             {
                 Label raised = Raise(cached.Label, _cache.GetFlag(cached.Sha256));
+                DateTimeOffset now = _time.GetUtcNow();
 
-                // Rewriting the entry records the current path (renames keep the file ID) and last-seen time.
-                _cache.UpsertFile(cached with { Label = raised, Path = path, Name = Path.GetFileName(path) }, _time.GetUtcNow());
+                // Rewrite only when something changed: the label (flag), the path (renames keep the
+                // file ID) or a last-seen time old enough to matter for pruning.
+                if (raised != cached.Label || !string.Equals(cached.Path, path, StringComparison.Ordinal)
+                    || now.ToUnixTimeSeconds() - cached.LastSeen >= LastSeenRefreshSeconds)
+                {
+                    _cache.UpsertFile(cached with { Label = raised, Path = path, Name = Path.GetFileName(path) }, now);
+                }
+
                 return Done(ScanDisposition.Cached);
             }
 
             return identity.Size > _options.MaxFileBytes
-                ? Done(RecordOversize(file, path))
-                : Done(await AnalyzeAsync(file, path, cancellationToken).ConfigureAwait(false));
+                ? Done(RecordOversize(file, path, config))
+                : Done(await AnalyzeAsync(file, path, config, cancellationToken).ConfigureAwait(false));
         }
     }
 
@@ -277,46 +290,80 @@ public sealed partial class ScanScheduler : BackgroundService
         return builder.ToString();
     }
 
-    /// <summary>Reads the whole file, sends it to the worker and stores the outcome.</summary>
+    /// <summary>
+    /// Hashes the file, streams it to the worker and stores the outcome. The file is never held
+    /// in service memory as a whole (REV7.2 3.2: service under 100 MB); the worker's hash must
+    /// equal the service's, and the identity is checked again after the run, so the stored label
+    /// belongs to exactly the hashed version of the file.
+    /// </summary>
     /// <param name="file">Open file.</param>
     /// <param name="path">Path.</param>
+    /// <param name="config">Detection fingerprint.</param>
     /// <param name="cancellationToken">Cancellation.</param>
     /// <returns>Disposition.</returns>
-    private async Task<ScanDisposition> AnalyzeAsync(ScanFile file, string path, CancellationToken cancellationToken)
+    private async Task<ScanDisposition> AnalyzeAsync(ScanFile file, string path, string config, CancellationToken cancellationToken)
     {
-        byte[] content = GC.AllocateUninitializedArray<byte>(checked((int)file.Identity.Size));
+        string? sha256 = HashFile(file);
+        if (sha256 is null || !IsUnchanged(file))
+        {
+            return ScanDisposition.Changed;
+        }
+
+        Label? flag = _cache.GetFlag(sha256);
+        PolicyBundle bundle = _policy.Effective;
+        WorkerJob job = BuildJob(path, checked((int)file.Identity.Size), flag, bundle);
+
+        (WorkerResult? result, string failureReason) = await RunWithRetriesAsync(
+            job, (stream, ct) => CopyContentAsync(file, stream, ct), sha256, cancellationToken).ConfigureAwait(false);
+        if (!IsUnchanged(file))
+        {
+            return ScanDisposition.Changed;
+        }
+
+        if (result is null)
+        {
+            Statistics.CountWorkerFailure();
+            Store(file.Identity, path, sha256, LabelResolver.Resolve(new Dictionary<string, int>(), bundle.Thresholds, flag),
+                ScanState.Pending, FileKind.Unknown, new Dictionary<string, int>(), [failureReason], bundle, config);
+        }
+        else
+        {
+            Store(file.Identity, path, sha256, Raise((Label)result.Label, flag), (ScanState)result.State,
+                (FileKind)result.FileType, new Dictionary<string, int>(result.DetectorCounts, StringComparer.Ordinal),
+                [.. result.Reasons], bundle, config);
+        }
+
+        return ScanDisposition.Scanned;
+    }
+
+    /// <summary>Streams the file from offset 0 to the worker in bounded chunks.</summary>
+    /// <param name="file">Open file.</param>
+    /// <param name="destination">Worker stdin.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    /// <returns>A task.</returns>
+    /// <exception cref="IOException">If the file became shorter (the identity check then reports Changed).</exception>
+    private static async Task CopyContentAsync(ScanFile file, Stream destination, CancellationToken cancellationToken)
+    {
+        byte[] chunk = new byte[HashChunkBytes];
         try
         {
-            if (!ReadExactly(file, content) || !IsUnchanged(file))
+            long offset = 0;
+            while (offset < file.Identity.Size)
             {
-                return ScanDisposition.Changed;
-            }
+                int wanted = (int)Math.Min(chunk.Length, file.Identity.Size - offset);
+                int read = RandomAccess.Read(file.Handle, chunk.AsSpan(0, wanted), offset);
+                if (read == 0)
+                {
+                    throw new IOException("File shrank while it was read.");
+                }
 
-            string sha256 = Convert.ToHexStringLower(SHA256.HashData(content));
-            Label? flag = _cache.GetFlag(sha256);
-            PolicyBundle bundle = _policy.Effective;
-            WorkerJob job = BuildJob(path, content.Length, flag, bundle);
-
-            (WorkerResult? result, string failureReason) =
-                await RunWithRetriesAsync(job, content, sha256, cancellationToken).ConfigureAwait(false);
-            if (result is null)
-            {
-                Statistics.CountWorkerFailure();
-                Store(file.Identity, path, sha256, LabelResolver.Resolve(new Dictionary<string, int>(), bundle.Thresholds, flag),
-                    ScanState.Pending, FileKind.Unknown, new Dictionary<string, int>(), [failureReason], bundle);
+                await destination.WriteAsync(chunk.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                offset += read;
             }
-            else
-            {
-                Store(file.Identity, path, sha256, Raise((Label)result.Label, flag), (ScanState)result.State,
-                    (FileKind)result.FileType, new Dictionary<string, int>(result.DetectorCounts, StringComparer.Ordinal),
-                    [.. result.Reasons], bundle);
-            }
-
-            return ScanDisposition.Scanned;
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(content);
+            CryptographicOperations.ZeroMemory(chunk);
         }
     }
 
@@ -325,12 +372,12 @@ public sealed partial class ScanScheduler : BackgroundService
     /// with back-off. Timeout and resource limit are not retried: the same file would hit them again.
     /// </summary>
     /// <param name="job">Job.</param>
-    /// <param name="content">File bytes.</param>
+    /// <param name="content">Streams the file bytes (called once per attempt).</param>
     /// <param name="sha256">Service-computed hash.</param>
     /// <param name="cancellationToken">Cancellation.</param>
     /// <returns>A validated result, or null and the reason code to record.</returns>
     private async Task<(WorkerResult? Result, string FailureReason)> RunWithRetriesAsync(
-        WorkerJob job, byte[] content, string sha256, CancellationToken cancellationToken)
+        WorkerJob job, WorkerContentWriter content, string sha256, CancellationToken cancellationToken)
     {
         TimeSpan delay = _options.RetryDelay;
         for (int attempt = 1; attempt <= _options.FailedRetries + 1; attempt++)
@@ -364,8 +411,27 @@ public sealed partial class ScanScheduler : BackgroundService
     /// <summary>Records a file above the size limit as Pending without parsing it (the hash is still computed).</summary>
     /// <param name="file">Open file.</param>
     /// <param name="path">Path.</param>
+    /// <param name="config">Detection fingerprint.</param>
     /// <returns>Disposition.</returns>
-    private ScanDisposition RecordOversize(ScanFile file, string path)
+    private ScanDisposition RecordOversize(ScanFile file, string path, string config)
+    {
+        string? sha256 = HashFile(file);
+        if (sha256 is null || !IsUnchanged(file))
+        {
+            return ScanDisposition.Changed;
+        }
+
+        PolicyBundle bundle = _policy.Effective;
+        Store(file.Identity, path, sha256,
+            LabelResolver.Resolve(new Dictionary<string, int>(), bundle.Thresholds, _cache.GetFlag(sha256)),
+            ScanState.Pending, FileKind.Unknown, new Dictionary<string, int>(), [ReasonCodes.SizeLimit], bundle, config);
+        return ScanDisposition.Scanned;
+    }
+
+    /// <summary>Hashes the file from offset 0 in bounded chunks.</summary>
+    /// <param name="file">Open file.</param>
+    /// <returns>Lower-case hex SHA-256, or null when the file became shorter.</returns>
+    private static string? HashFile(ScanFile file)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] chunk = new byte[HashChunkBytes];
@@ -374,10 +440,11 @@ public sealed partial class ScanScheduler : BackgroundService
             long offset = 0;
             while (offset < file.Identity.Size)
             {
-                int read = RandomAccess.Read(file.Handle, chunk, offset);
+                int wanted = (int)Math.Min(chunk.Length, file.Identity.Size - offset);
+                int read = RandomAccess.Read(file.Handle, chunk.AsSpan(0, wanted), offset);
                 if (read == 0)
                 {
-                    return ScanDisposition.Changed;
+                    return null;
                 }
 
                 hash.AppendData(chunk, 0, read);
@@ -389,38 +456,35 @@ public sealed partial class ScanScheduler : BackgroundService
             CryptographicOperations.ZeroMemory(chunk);
         }
 
-        if (!IsUnchanged(file))
-        {
-            return ScanDisposition.Changed;
-        }
-
-        string sha256 = Convert.ToHexStringLower(hash.GetHashAndReset());
-        PolicyBundle bundle = _policy.Effective;
-        Store(file.Identity, path, sha256,
-            LabelResolver.Resolve(new Dictionary<string, int>(), bundle.Thresholds, _cache.GetFlag(sha256)),
-            ScanState.Pending, FileKind.Unknown, new Dictionary<string, int>(), [ReasonCodes.SizeLimit], bundle);
-        return ScanDisposition.Scanned;
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
-    /// <summary>Fills <paramref name="content"/> from offset 0; false when the file became shorter.</summary>
-    /// <param name="file">Open file.</param>
-    /// <param name="content">Buffer of the expected size.</param>
-    /// <returns>True when filled.</returns>
-    private static bool ReadExactly(ScanFile file, byte[] content)
+    /// <summary>
+    /// Fingerprint of everything besides the bytes that decides a label: the detection engine
+    /// version and the bundle's thresholds, canaries and limits as sent to the worker. Cached per
+    /// bundle instance, because the bundle object is replaced whenever a new policy is installed.
+    /// </summary>
+    /// <param name="bundle">Effective policy.</param>
+    /// <returns>Lower-case hex SHA-256.</returns>
+    private string DetectionConfig(PolicyBundle bundle)
     {
-        int offset = 0;
-        while (offset < content.Length)
+        DetectionFingerprint? last = _detectionConfig;
+        if (last is not null && ReferenceEquals(last.Bundle, bundle))
         {
-            int read = RandomAccess.Read(file.Handle, content.AsSpan(offset), offset);
-            if (read == 0)
-            {
-                return false;
-            }
-
-            offset += read;
+            return last.Value;
         }
 
-        return true;
+        WorkerJob template = BuildJob(string.Empty, 0, null, bundle);
+        template.Today = string.Empty;
+
+        // The module version ID changes whenever the detection library is rebuilt from different source.
+        Guid engine = typeof(DetectionPipeline).Assembly.ManifestModule.ModuleVersionId;
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(engine.ToByteArray());
+        hash.AppendData(template.ToByteArray());
+        string value = Convert.ToHexStringLower(hash.GetHashAndReset());
+        _detectionConfig = new DetectionFingerprint(bundle, value);
+        return value;
     }
 
     /// <summary>True when the file's key is the same as when it was opened.</summary>
@@ -473,8 +537,9 @@ public sealed partial class ScanScheduler : BackgroundService
     /// <param name="counts">Detector counts.</param>
     /// <param name="reasons">Reason codes.</param>
     /// <param name="bundle">Policy the label was computed with.</param>
+    /// <param name="config">Detection fingerprint the label was computed with.</param>
     private void Store(FileIdentity identity, string path, string sha256, Label label, ScanState state, FileKind fileType,
-        IReadOnlyDictionary<string, int> counts, IReadOnlyList<string> reasons, PolicyBundle bundle)
+        IReadOnlyDictionary<string, int> counts, IReadOnlyList<string> reasons, PolicyBundle bundle, string config)
     {
         DateTimeOffset now = _time.GetUtcNow();
         _cache.UpsertFile(new CachedFile
@@ -491,6 +556,7 @@ public sealed partial class ScanScheduler : BackgroundService
             Reasons = reasons,
             Path = path,
             Name = Path.GetFileName(path),
+            DetectionConfig = config,
         }, now);
 
         if (label >= Label.Confidential || state != ScanState.Scanned)
@@ -547,6 +613,11 @@ public sealed partial class ScanScheduler : BackgroundService
         Statistics.Count(disposition);
         return disposition;
     }
+
+    /// <summary>Detection fingerprint computed for one bundle instance.</summary>
+    /// <param name="Bundle">Bundle the value belongs to.</param>
+    /// <param name="Value">Fingerprint.</param>
+    private sealed record DetectionFingerprint(PolicyBundle Bundle, string Value);
 
     [LoggerMessage(EventId = EventIds.ScanSkipped, Level = LogLevel.Debug, Message = "scan request skipped ({Status})")]
     private static partial void LogSkipped(ILogger logger, OpenStatus status);
