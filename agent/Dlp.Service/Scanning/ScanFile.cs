@@ -175,7 +175,14 @@ public sealed class ScanFile : IDisposable
         FileAttributeTagInfo tag;
         if (!FileNative.GetFileInformationByHandleEx(handle, FileNative.FileAttributeTagInfoClass, &tag, (uint)sizeof(FileAttributeTagInfo)))
         {
-            return OpenStatus.IoError;
+            // FAT32 and exFAT (most USB media) do not implement FileAttributeTagInfo. They have no
+            // reparse points either; a reparse attribute without a readable tag counts as a link.
+            if (!FileNative.GetFileInformationByHandle(handle, out ByHandleFileInformation basic))
+            {
+                return OpenStatus.IoError;
+            }
+
+            tag = new FileAttributeTagInfo { FileAttributes = basic.FileAttributes, ReparseTag = FileNative.ReparseTagNameSurrogate };
         }
 
         if ((tag.FileAttributes & FileNative.AttributeDirectory) != 0)

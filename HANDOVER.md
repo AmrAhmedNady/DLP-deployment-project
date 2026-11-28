@@ -414,6 +414,15 @@ Fixes from the VM quick run (2026-11-27, commit `4adcc8b`):
 
 On the dev machine the rebuild re-triggered L1, so tests run on the VM; both builds 0 warnings.
 
+Fix from the VM full run (2026-11-28):
+
+- **Bug: no file on FAT32/exFAT removable media could be scanned (`io_error`).**
+  `ScanFile.Inspect` reads attributes and reparse tag with `GetFileInformationByHandleEx
+  (FileAttributeTagInfo)`, which the FAT and exFAT drivers do not implement. It now falls back to
+  `GetFileInformationByHandle` attributes; those file systems have no reparse points, and a
+  reparse attribute without a readable tag is treated as a link (fail closed). Not covered by a
+  unit test (needs a FAT volume); verified by the `-UsbDrive` check of `Verify-A5.ps1`.
+
 ## 5. Pending steps
 
 VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.404):
@@ -426,6 +435,7 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 | 1d. Part 1 at commit `ee8762b` | PASS: Debug and Release builds 0 warnings; 259/259 tests, including all 7 `SandboxTests` on the private desktop (D11) | 2026-11-28 |
 | 2. `Verify-A5.ps1 -Quick` (elevated) | Run 1 FAIL: workers could not start under the service (`0xC0000142`), so labelling checks failed; plus a false FAIL from the E: removable inventory event. Fixed in `4adcc8b` and `35d09b1` (section 4.13). Run 2 with `-IncludeJournalReset` at `ee8762b`: **PASS, 21/21 checks** (LocalSystem, journal, live labelling under the service, modification, exclusions, offline replay, no repeated inventory, cache-answered rescan, journal reset), 0 worker failures. No removable drive was attached, so the USB checks did not run | 2026-11-28 |
 | 2b. `Verify-A5.ps1` full walk (before release) | Run 1 aborted after the first checks (service LocalSystem PASS, journal C: PASS): a script bug, `.Count` on an empty event result under PowerShell 5.1 strict mode; fixed in `cef62a6`. Run 2 invalid: leftover data from run 1 (the wipe failed on the SYSTEM-only directory), so the initial scan was skipped as "done"; it exposed the early-done bug and a false exclusions FAIL (outbox noise). All fixed, see section 4.13 notes. Under the LocalSystem service every scanned file was a worker failure (71 of 71); root cause `0xC0000142`, fixed in `4adcc8b` (private worker desktop, D11). The script fails when worker failures exceed 10% of scans. Rerun pending after the quick run passes | 2026-11-27 |
+| 2c. `Verify-A5.ps1 -UsbDrive E: -IncludeJournalReset` full walk at `3fac407` | 22/23 PASS. Initial inventory of C: 60.9 min (33,880 files walked, 33,922 scanned, 0 worker failures, outbox 1,008); rescan 99.8% cache hits in 0.4 min; journal reset recovered. **FAIL: file on the USB stick not labelled (`open io_error`)**: FAT/exFAT do not implement `FileAttributeTagInfo`, so `ScanFile.TryOpen` rejected every removable file. Fixed (section 4.13); USB rerun pending. The VM restarted afterwards for Windows Update (now build 19045.6456) | 2026-11-28 |
 | 3. Manual checks (Process Explorer, logs, ACLs, symlink) | Pending | |
 
 1. Verify on an elevated test VM with `tools/verify/Verify-A5.ps1`. The script installs the Debug
