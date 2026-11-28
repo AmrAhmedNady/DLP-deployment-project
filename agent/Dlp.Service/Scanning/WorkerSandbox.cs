@@ -60,9 +60,14 @@ public interface IWorkerSandbox
     /// <summary>Runs one job, streaming the content so the service never buffers whole files.</summary>
     /// <param name="job">Job header (ContentLength set).</param>
     /// <param name="writeContent">Writes the file bytes after the header.</param>
+    /// <param name="background">
+    /// True for initial-scan files: the worker runs at below-normal priority so the inventory
+    /// yields to the user (REV7.2 4.3 "background mode"). Not idle priority, which could starve
+    /// the worker into its wall-clock timeout on a busy machine.
+    /// </param>
     /// <param name="cancellationToken">Service stopping token.</param>
     /// <returns>The outcome; never throws for worker misbehaviour.</returns>
-    Task<WorkerOutcome> RunAsync(WorkerJob job, WorkerContentWriter writeContent, CancellationToken cancellationToken);
+    Task<WorkerOutcome> RunAsync(WorkerJob job, WorkerContentWriter writeContent, bool background, CancellationToken cancellationToken);
 }
 
 /// <summary>Convenience overloads for in-memory content (tests and small payloads).</summary>
@@ -78,7 +83,7 @@ public static class WorkerSandboxExtensions
         this IWorkerSandbox sandbox, WorkerJob job, ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sandbox);
-        return sandbox.RunAsync(job, (stream, ct) => stream.WriteAsync(content, ct).AsTask(), cancellationToken);
+        return sandbox.RunAsync(job, (stream, ct) => stream.WriteAsync(content, ct).AsTask(), background: false, cancellationToken);
     }
 }
 
@@ -142,7 +147,7 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
     public SecurityIdentifier ContainerSid { get; }
 
     /// <inheritdoc />
-    public async Task<WorkerOutcome> RunAsync(WorkerJob job, WorkerContentWriter writeContent, CancellationToken cancellationToken)
+    public async Task<WorkerOutcome> RunAsync(WorkerJob job, WorkerContentWriter writeContent, bool background, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(writeContent);
@@ -155,7 +160,7 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
         SafeProcessHandle process;
         try
         {
-            process = Launch(jobHandle, stdin.ClientSafePipeHandle, stdout.ClientSafePipeHandle);
+            process = Launch(jobHandle, stdin.ClientSafePipeHandle, stdout.ClientSafePipeHandle, background);
         }
         catch (Win32Exception ex)
         {
@@ -318,8 +323,9 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
     /// <param name="job">Job.</param>
     /// <param name="childStdin">Read end of the stdin pipe.</param>
     /// <param name="childStdout">Write end of the stdout pipe.</param>
+    /// <param name="background">Below-normal priority class.</param>
     /// <returns>Process handle.</returns>
-    private unsafe SafeProcessHandle Launch(SafeJobHandle job, SafePipeHandle childStdin, SafePipeHandle childStdout)
+    private unsafe SafeProcessHandle Launch(SafeJobHandle job, SafePipeHandle childStdin, SafePipeHandle childStdout, bool background)
     {
         nint size = 0;
         SandboxNative.InitializeProcThreadAttributeList(0, 4, 0, ref size);
@@ -373,7 +379,7 @@ public sealed class WorkerSandbox : IWorkerSandbox, IDisposable
                 startup.StartupInfo.Desktop = (nint)desktop;
                 Check(SandboxNative.CreateProcess(_options.WorkerPath, cmd, 0, 0, inheritHandles: true,
                     SandboxNative.CreateSuspended | SandboxNative.DetachedProcess | SandboxNative.ExtendedStartupInfoPresent
-                        | SandboxNative.CreateUnicodeEnvironment,
+                        | SandboxNative.CreateUnicodeEnvironment | (background ? SandboxNative.BelowNormalPriorityClass : 0),
                     env, Path.GetDirectoryName(_options.WorkerPath), &startup, &info));
             }
 

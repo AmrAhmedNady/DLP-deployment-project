@@ -45,11 +45,25 @@ internal unsafe struct FileIdDescriptor
     public fixed byte FileId[16];
 }
 
+/// <summary>CREATE_USN_JOURNAL_DATA.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct CreateUsnJournalData
+{
+    public ulong MaximumSize;
+    public ulong AllocationDelta;
+}
+
 /// <summary>Constants and imports.</summary>
 internal static partial class UsnNative
 {
     public const uint FsctlQueryUsnJournal = 0x0009_00F4;
     public const uint FsctlReadUsnJournal = 0x0009_00BB;
+    public const uint FsctlCreateUsnJournal = 0x0009_00E7;
+
+    /// <summary>Windows' own defaults for a system volume journal (32 MB, 8 MB growth).</summary>
+    public const ulong DefaultJournalMaximumSize = 32UL * 1024 * 1024;
+    public const ulong DefaultJournalAllocationDelta = 8UL * 1024 * 1024;
+    public const uint GenericWrite = 0x4000_0000;
 
     public const int ErrorJournalNotActive = 1179;
     public const int ErrorJournalDeleteInProgress = 1178;

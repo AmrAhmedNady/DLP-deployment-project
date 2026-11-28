@@ -138,6 +138,16 @@ public sealed class ScanFile : IDisposable
         }
     }
 
+    /// <summary>
+    /// Marks reads through this handle as very-low-priority I/O (initial scans run in background
+    /// mode, REV7.2 4.3). Best effort: file systems without priority hints ignore it.
+    /// </summary>
+    public unsafe void UseBackgroundIo()
+    {
+        int hint = FileNative.IoPriorityHintVeryLow;
+        _ = FileNative.SetFileInformationByHandle(Handle, FileNative.FileIoPriorityHintInfoClass, &hint, sizeof(int));
+    }
+
     /// <summary>Reads the identity again (to detect a change during the read).</summary>
     /// <returns>Current identity, or null on error.</returns>
     public FileIdentity? ReadCurrentIdentity() => ReadIdentity(Handle);

@@ -32,6 +32,8 @@ public sealed partial class FileMonitor : BackgroundService
     private const int MaxReadsPerCycle = 64;
     private const uint DirectoryAttribute = 0x10;
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan VolumeDiscoveryInterval = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan JournalCreateRetry = TimeSpan.FromMinutes(5);
 
     private readonly ScanQueue _queue;
     private readonly ScanExclusions _exclusions;
@@ -82,33 +84,26 @@ public sealed partial class FileMonitor : BackgroundService
     {
         await _state.Ready.WaitAsync(stoppingToken).ConfigureAwait(false);
         var followers = new List<JournalFollower>();
+        var reported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            foreach (VolumeInfo volume in _volumes.GetVolumes().Where(v => !v.Removable))
-            {
-                if (!volume.HasJournal)
-                {
-                    LogNoJournal(_logger, volume.Root[0]);
-                    continue;
-                }
-
-                UsnVolume? usn = UsnVolume.TryOpen(volume.Root[0]);
-                if (usn is null)
-                {
-                    LogVolumeUnavailable(_logger, volume.Root[0]);
-                    continue;
-                }
-
-                followers.Add(new JournalFollower(this, usn, volume.Root));
-                lock (_monitored)
-                {
-                    _monitored.Add(volume.Root);
-                }
-            }
-
             using var timer = new PeriodicTimer(PollInterval, _time);
+            DateTimeOffset nextDiscovery = DateTimeOffset.MinValue;
             do
             {
+                if (_time.GetUtcNow() >= nextDiscovery)
+                {
+                    nextDiscovery = _time.GetUtcNow() + VolumeDiscoveryInterval;
+                    try
+                    {
+                        Reconcile(followers, reported);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+                    {
+                        LogCycleFailed(_logger, ex.GetType().Name);
+                    }
+                }
+
                 foreach (JournalFollower follower in followers)
                 {
                     try
@@ -135,6 +130,61 @@ public sealed partial class FileMonitor : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Matches the followers to the current fixed volumes: volumes mounted after start (VHDs,
+    /// late BitLocker unlock) are followed and get their initial scan, vanished ones are dropped.
+    /// </summary>
+    /// <param name="followers">Current followers (updated).</param>
+    /// <param name="reported">Roots already reported as unmonitorable (logged once).</param>
+    private void Reconcile(List<JournalFollower> followers, HashSet<string> reported)
+    {
+        List<VolumeInfo> fixedVolumes = [.. _volumes.GetVolumes().Where(v => !v.Removable)];
+        foreach (JournalFollower gone in followers.Where(f => !fixedVolumes.Any(v => SameRoot(v.Root, f.Root))).ToList())
+        {
+            followers.Remove(gone);
+            gone.Dispose();
+            lock (_monitored)
+            {
+                _monitored.RemoveAll(r => SameRoot(r, gone.Root));
+            }
+        }
+
+        reported.RemoveWhere(r => !fixedVolumes.Any(v => SameRoot(v.Root, r)));
+        foreach (VolumeInfo volume in fixedVolumes.Where(v => !followers.Any(f => SameRoot(f.Root, v.Root))))
+        {
+            _initial.EnsureInitialScan(volume.Root);
+            if (!volume.HasJournal)
+            {
+                if (reported.Add(volume.Root))
+                {
+                    LogNoJournal(_logger, volume.Root[0]);
+                }
+
+                continue;
+            }
+
+            UsnVolume? usn = UsnVolume.TryOpen(volume.Root[0]);
+            if (usn is null)
+            {
+                if (reported.Add(volume.Root))
+                {
+                    LogVolumeUnavailable(_logger, volume.Root[0]);
+                }
+
+                continue;
+            }
+
+            reported.Remove(volume.Root);
+            followers.Add(new JournalFollower(this, usn, volume.Root));
+            lock (_monitored)
+            {
+                _monitored.Add(volume.Root);
+            }
+        }
+    }
+
+    private static bool SameRoot(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
     [LoggerMessage(EventId = EventIds.MonitorVolumeUnavailable, Level = LogLevel.Warning,
         Message = "change journal of volume {Letter}: cannot be opened (requires LocalSystem); changes on it are not monitored")]
     private static partial void LogVolumeUnavailable(ILogger logger, char letter);
@@ -150,6 +200,10 @@ public sealed partial class FileMonitor : BackgroundService
     [LoggerMessage(EventId = EventIds.MonitorCycleFailed, Level = LogLevel.Warning, Message = "file monitor cycle failed ({ErrorType})")]
     private static partial void LogCycleFailed(ILogger logger, string errorType);
 
+    [LoggerMessage(EventId = EventIds.MonitorJournalCreated, Level = LogLevel.Warning,
+        Message = "change journal of volume {Letter} was deleted and has been re-created; monitoring resumes")]
+    private static partial void LogJournalCreated(ILogger logger, char letter);
+
     /// <summary>Position, debounce and resolution for one volume.</summary>
     private sealed class JournalFollower : IDisposable
     {
@@ -162,6 +216,7 @@ public sealed partial class FileMonitor : BackgroundService
         private long _position;
         private long _checkpoint = -1;
         private bool _started;
+        private DateTimeOffset _nextCreateAttempt = DateTimeOffset.MinValue;
 
         public JournalFollower(FileMonitor owner, UsnVolume volume, string root)
         {
@@ -222,6 +277,8 @@ public sealed partial class FileMonitor : BackgroundService
             }
         }
 
+        public string Root => _root;
+
         public void Dispose() => _volume.Dispose();
 
         private void Observe(UsnRecord record)
@@ -245,9 +302,26 @@ public sealed partial class FileMonitor : BackgroundService
         /// <summary>Loads the saved position; false when the journal is not available.</summary>
         private bool Start()
         {
-            UsnJournalState? journal = _volume.Query();
+            UsnJournalState? journal = _volume.Query(out bool notActive);
             if (journal is null)
             {
+                if (notActive && _owner._time.GetUtcNow() >= _nextCreateAttempt)
+                {
+                    _nextCreateAttempt = _owner._time.GetUtcNow() + JournalCreateRetry;
+                    if (_volume.TryCreateJournal())
+                    {
+                        // A saved position means changes since the deletion are unknown (a deletion
+                        // seen while running has already requested the rescan through Restart).
+                        bool hadPosition = !string.IsNullOrEmpty(_owner._cache.GetState(_stateKey));
+                        _owner._cache.SetState(_stateKey, string.Empty);
+                        LogJournalCreated(_owner._logger, _volume.Letter);
+                        if (hadPosition)
+                        {
+                            Rescan("was deleted while the service was not reading it");
+                        }
+                    }
+                }
+
                 return false;
             }
 

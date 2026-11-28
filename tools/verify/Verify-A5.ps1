@@ -26,7 +26,8 @@
   Optional removable drive letter (for example E:) with a writable FAT32/exFAT/NTFS stick.
 
 .PARAMETER IncludeJournalReset
-  Also delete and recreate the C: journal and expect event 1612 plus a rescan.
+  Also delete and recreate the C: journal while the service is stopped (expect 1612 plus a
+  rescan), then delete it while the service runs (expect the service to re-create it, 1614).
 
 .PARAMETER InitialScanTimeoutMinutes
   How long to wait for each walk of C: to finish (default 120; 10 with -Quick).
@@ -70,6 +71,7 @@ $InstallDir = Join-Path $env:ProgramFiles 'DlpTest'
 $CtlDir = Join-Path $InstallDir 'ctl'
 $DataDir = Join-Path $env:ProgramData 'Dlp'
 $TestDir = 'C:\DlpA5Test'
+$OutOfScopeDir = 'C:\DlpA5OutOfScope'
 $Results = New-Object System.Collections.Generic.List[object]
 
 # Five valid synthetic NIDs (same values as SandboxTests): enough for Confidential.
@@ -103,7 +105,7 @@ function Remove-TestInstall {
         & takeown.exe /F $DataDir /R /A /D Y 2>&1 | Out-Null
         & icacls.exe $DataDir /grant '*S-1-5-32-544:(OI)(CI)F' /T /C /Q 2>&1 | Out-Null
     }
-    foreach ($dir in @($InstallDir, $DataDir, $TestDir)) {
+    foreach ($dir in @($InstallDir, $DataDir, $TestDir, $OutOfScopeDir)) {
         if (Test-Path $dir) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
         if (Test-Path $dir) { throw "Could not remove $dir. Close programs using it and rerun." }
     }
@@ -190,15 +192,21 @@ foreach ($required in @("$serviceBin\Dlp.Service.exe", "$serviceBin\Dlp.Worker.e
     if (-not (Test-Path $required)) { throw "Missing $required. Run: dotnet build agent\Dlp.Agent.slnx" }
 }
 Remove-TestInstall
-New-Item -ItemType Directory -Path $InstallDir, $CtlDir, $TestDir -Force | Out-Null
+New-Item -ItemType Directory -Path $InstallDir, $CtlDir, $TestDir, $OutOfScopeDir -Force | Out-Null
 Copy-Item "$serviceBin\*" $InstallDir -Recurse -Force
 Copy-Item "$ctlBin\*" $CtlDir -Recurse -Force
+# Existing before the first start: only the inventory (not the journal) can find them.
+$inScopeFile = Join-Path $TestDir 'existing.txt'
+$outOfScopeFile = Join-Path $OutOfScopeDir 'existing.txt'
+Set-Content -Path $inScopeFile -Value $NidText -Encoding UTF8
+Set-Content -Path $outOfScopeFile -Value $NidText -Encoding UTF8
 New-Service -Name $ServiceName -BinaryPathName "`"$InstallDir\Dlp.Service.exe`"" -StartupType Manual -DisplayName 'DLP Agent (A5 test)' | Out-Null
-if ($Quick) {
-    # Service-scoped environment (removed with the service): read as configuration Dlp:VerificationScanRoots.
-    New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName" -Name Environment -PropertyType MultiString `
-        -Value @("Dlp__VerificationScanRoots__0=$TestDir") -Force | Out-Null
-}
+# Service-scoped environment (removed with the service), read as configuration: the test folder is
+# a configured shared folder (Dlp:SharedFolders); -Quick also replaces the scope with it (Dlp:VerificationScanRoots).
+$environment = @("Dlp__SharedFolders__0=$TestDir")
+if ($Quick) { $environment += "Dlp__VerificationScanRoots__0=$TestDir" }
+New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName" -Name Environment -PropertyType MultiString `
+    -Value $environment -Force | Out-Null
 $started = Get-Date
 Start-Dlp
 $status = Get-Status
@@ -219,6 +227,8 @@ $status = Get-Status
 Add-Result 'Initial scan finished (1601) and queue drained' ($idle -and (Get-WalkEvents 1601 $started).Count -gt 0) `
     "$minutes min; walked $($status.Walked), scanned $($status.Scanned), cached $($status.Cached), files $($status.Files), outbox $($status.Outbox)"
 if (-not $idle) { throw 'Initial scan did not finish in time; rerun with a larger -InitialScanTimeoutMinutes.' }
+Add-Result 'Inventory covers the configured shared folder' (Test-Labelled $inScopeFile) (Format-Entry $inScopeFile)
+Add-Result 'Inventory skips folders outside the scope (REV7.2 4.3)' ((Get-FileEntry $outOfScopeFile).Entry -eq 'none') (Format-Entry $outOfScopeFile)
 $failures = Get-DlpEvents @(1501) $started
 Add-Result 'Worker ran in the sandbox (no worker launch failures)' (-not ($failures | Where-Object { $_.Message -match '0x80008085|launch:' })) "$($failures.Count) worker warnings total (locked or hostile files may cause some)"
 $healthy = ($Quick -and $status.Scanned -eq 0) -or ($status.Scanned -gt 0 -and $status.WorkerFailures -le 0.1 * $status.Scanned)
@@ -292,6 +302,16 @@ if ($IncludeJournalReset) {
     Wait-Idle ($InitialScanTimeoutMinutes * 60) | Out-Null
     Add-Content -Path $file -Value 'National ID: 29001011234567'
     Add-Result 'Monitoring resumes on the new journal' (Wait-Until { Test-Labelled $file } 30) (Format-Entry $file)
+
+    Write-Step 'Journal deleted while running: the service re-creates it and keeps monitoring'
+    Wait-Idle 600 | Out-Null
+    $deletedAt = Get-Date
+    & fsutil usn deletejournal /d C: | Out-Null
+    Add-Result 'Journal re-created by the service (1614)' (Wait-Until { (Get-DlpEvents @(1614) $deletedAt).Count -gt 0 } 300 5) ''
+    Add-Result 'C: has a change journal again' ((& fsutil usn queryjournal C: 2>&1 | Out-String) -match 'Usn Journal ID') ''
+    Wait-Idle ($InitialScanTimeoutMinutes * 60) | Out-Null
+    Add-Content -Path $file -Value 'National ID: 29001011234568'
+    Add-Result 'Monitoring resumes on the re-created journal' (Wait-Until { Test-Labelled $file } 30) (Format-Entry $file)
 }
 
 if ($UsbDrive) {
@@ -309,7 +329,7 @@ Write-Step 'Summary'
 Write-Host (Get-Status).Raw
 $Results | Format-Table -AutoSize -Wrap
 $failed = @($Results | Where-Object Result -eq 'FAIL').Count
-Write-Host "Logs: $DataDir\logs   Events: Application log, source Dlp (1600-1621, 1500-1502)"
+Write-Host "Logs: $DataDir\logs   Events: Application log, source Dlp (1600-1622, 1500-1502)"
 Write-Host "Remove the test installation afterwards: Verify-A5.ps1 -Cleanup"
 if ($failed -gt 0) { Write-Host "$failed check(s) failed." -ForegroundColor Red; exit 1 }
 Write-Host 'All checks passed.' -ForegroundColor Green

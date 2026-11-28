@@ -24,6 +24,9 @@ internal sealed class FakeSandbox : IWorkerSandbox
 
     public List<WorkerJob> Jobs { get; } = [];
 
+    /// <summary>Background flag of every run, in order.</summary>
+    public List<bool> Background { get; } = [];
+
     /// <summary>Default when the script is empty: Completed, Internal, no counts, correct hash.</summary>
     public Func<WorkerJob, ReadOnlyMemory<byte>, WorkerOutcome> Fallback { get; set; } = (_, content) => Completed(content, Label.Internal);
 
@@ -50,9 +53,10 @@ internal sealed class FakeSandbox : IWorkerSandbox
 
     public void Then(WorkerOutcomeKind kind) => _script.Enqueue((_, _) => new WorkerOutcome(kind, null, "scripted"));
 
-    public async Task<WorkerOutcome> RunAsync(WorkerJob job, WorkerContentWriter writeContent, CancellationToken cancellationToken)
+    public async Task<WorkerOutcome> RunAsync(WorkerJob job, WorkerContentWriter writeContent, bool background, CancellationToken cancellationToken)
     {
         Jobs.Add(job);
+        Background.Add(background);
         using var received = new MemoryStream();
         await writeContent(received, cancellationToken);
         Assert.Equal(job.ContentLength, received.Length);
@@ -480,6 +484,19 @@ public sealed class ScanSchedulerTests : IDisposable
     }
 
     private static string Sha(byte[] content) => Convert.ToHexStringLower(SHA256.HashData(content));
+
+    /// <summary>Initial-scan files run the worker in background mode; change-driven files do not.</summary>
+    [Fact]
+    public async Task InitialPriority_RunsWorkerInBackground()
+    {
+        ScanScheduler scheduler = Scheduler();
+        string inventory = _env.WriteUserFile("inventory.txt", "old"u8.ToArray());
+        string edited = _env.WriteUserFile("edited.txt", "new"u8.ToArray());
+
+        Assert.Equal(ScanDisposition.Scanned, await scheduler.ScanFileAsync(inventory, ScanPriority.Initial, CancellationToken.None));
+        Assert.Equal(ScanDisposition.Scanned, await scheduler.ScanFileAsync(edited, ScanPriority.Change, CancellationToken.None));
+        Assert.Equal([true, false], _sandbox.Background);
+    }
 
     private ScanScheduler Scheduler(ScanSchedulerOptions? options = null, Policy.PolicyStore? policy = null) =>
         new(_queue, _sandbox, _env.Cache, _env.Protector, policy ?? _env.LoadPolicy(), new AgentState(_env.Time), _env.Time,

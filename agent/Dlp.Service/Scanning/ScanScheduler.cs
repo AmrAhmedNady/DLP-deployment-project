@@ -170,7 +170,18 @@ public sealed partial class ScanScheduler : BackgroundService
     /// <param name="path">Absolute path.</param>
     /// <param name="cancellationToken">Cancellation.</param>
     /// <returns>What happened.</returns>
-    public async Task<ScanDisposition> ScanFileAsync(string path, CancellationToken cancellationToken)
+    public Task<ScanDisposition> ScanFileAsync(string path, CancellationToken cancellationToken) =>
+        ScanFileAsync(path, ScanPriority.Change, cancellationToken);
+
+    /// <summary>
+    /// Scans one path. Initial-priority files (the inventory) are read with very-low I/O priority
+    /// and parsed by a below-normal-priority worker (REV7.2 4.3 "background mode").
+    /// </summary>
+    /// <param name="path">Absolute path.</param>
+    /// <param name="priority">Queue priority the path was dequeued at.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    /// <returns>What happened.</returns>
+    public async Task<ScanDisposition> ScanFileAsync(string path, ScanPriority priority, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         OpenStatus status = ScanFile.TryOpen(path, out ScanFile? file);
@@ -182,6 +193,12 @@ public sealed partial class ScanScheduler : BackgroundService
 
         using (file)
         {
+            bool background = priority == ScanPriority.Initial;
+            if (background)
+            {
+                file!.UseBackgroundIo();
+            }
+
             FileIdentity identity = file!.Identity;
             string config = DetectionConfig(_policy.Effective);
             CachedFile? cached = _cache.TryGetFresh(identity.VolumeSerial, identity.FileId, identity.Size,
@@ -204,7 +221,7 @@ public sealed partial class ScanScheduler : BackgroundService
 
             return identity.Size > _options.MaxFileBytes
                 ? Done(RecordOversize(file, path, config))
-                : Done(await AnalyzeAsync(file, path, config, cancellationToken).ConfigureAwait(false));
+                : Done(await AnalyzeAsync(file, path, config, background, cancellationToken).ConfigureAwait(false));
         }
     }
 
@@ -214,10 +231,10 @@ public sealed partial class ScanScheduler : BackgroundService
         await _state.Ready.WaitAsync(stoppingToken).ConfigureAwait(false);
         while (!stoppingToken.IsCancellationRequested)
         {
-            (string path, _) = await _queue.DequeueAsync(stoppingToken).ConfigureAwait(false);
+            (string path, ScanPriority priority) = await _queue.DequeueAsync(stoppingToken).ConfigureAwait(false);
             try
             {
-                await ScanFileAsync(path, stoppingToken).ConfigureAwait(false);
+                await ScanFileAsync(path, priority, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -299,9 +316,11 @@ public sealed partial class ScanScheduler : BackgroundService
     /// <param name="file">Open file.</param>
     /// <param name="path">Path.</param>
     /// <param name="config">Detection fingerprint.</param>
+    /// <param name="background">Run the worker at below-normal priority.</param>
     /// <param name="cancellationToken">Cancellation.</param>
     /// <returns>Disposition.</returns>
-    private async Task<ScanDisposition> AnalyzeAsync(ScanFile file, string path, string config, CancellationToken cancellationToken)
+    private async Task<ScanDisposition> AnalyzeAsync(ScanFile file, string path, string config, bool background,
+        CancellationToken cancellationToken)
     {
         string? sha256 = HashFile(file);
         if (sha256 is null || !IsUnchanged(file))
@@ -314,7 +333,7 @@ public sealed partial class ScanScheduler : BackgroundService
         WorkerJob job = BuildJob(path, checked((int)file.Identity.Size), flag, bundle);
 
         (WorkerResult? result, string failureReason) = await RunWithRetriesAsync(
-            job, (stream, ct) => CopyContentAsync(file, stream, ct), sha256, cancellationToken).ConfigureAwait(false);
+            job, (stream, ct) => CopyContentAsync(file, stream, ct), background, sha256, cancellationToken).ConfigureAwait(false);
         if (!IsUnchanged(file))
         {
             return ScanDisposition.Changed;
@@ -373,11 +392,12 @@ public sealed partial class ScanScheduler : BackgroundService
     /// </summary>
     /// <param name="job">Job.</param>
     /// <param name="content">Streams the file bytes (called once per attempt).</param>
+    /// <param name="background">Run the worker at below-normal priority.</param>
     /// <param name="sha256">Service-computed hash.</param>
     /// <param name="cancellationToken">Cancellation.</param>
     /// <returns>A validated result, or null and the reason code to record.</returns>
     private async Task<(WorkerResult? Result, string FailureReason)> RunWithRetriesAsync(
-        WorkerJob job, WorkerContentWriter content, string sha256, CancellationToken cancellationToken)
+        WorkerJob job, WorkerContentWriter content, bool background, string sha256, CancellationToken cancellationToken)
     {
         TimeSpan delay = _options.RetryDelay;
         for (int attempt = 1; attempt <= _options.FailedRetries + 1; attempt++)
@@ -388,7 +408,7 @@ public sealed partial class ScanScheduler : BackgroundService
                 delay += delay;
             }
 
-            WorkerOutcome outcome = await _sandbox.RunAsync(job, content, cancellationToken).ConfigureAwait(false);
+            WorkerOutcome outcome = await _sandbox.RunAsync(job, content, background, cancellationToken).ConfigureAwait(false);
             if (outcome.Kind == WorkerOutcomeKind.Completed && outcome.Result is not null && IsValidResult(outcome.Result, sha256))
             {
                 return (outcome.Result, string.Empty);

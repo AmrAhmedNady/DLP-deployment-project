@@ -1,8 +1,10 @@
 // Dlp.Service / Monitoring/InitialScanner.cs
-// Purpose: background inventory of existing files (IMPL A5 "initial scan"): walks each fixed
-// volume once after installation, every removable volume when it arrives, and any volume again
-// on "dlpctl rescan" or after a change-journal reset. Paths go to the ScanQueue at Initial
-// priority; the queue's bound gives back-pressure.
+// Purpose: background inventory of existing files (IMPL A5 "initial scan"): walks the scan scope
+// of each fixed volume once after installation (REV7.2 4.3: user profiles and configured shared
+// folders; Windows, Program Files and the agent's directories are excluded), every removable
+// volume whole when it arrives, and again on "dlpctl rescan" or after a change-journal reset.
+// Paths go to the ScanQueue at Initial priority; the queue's bound gives back-pressure, and the
+// scheduler reads and parses Initial-priority files in background mode.
 // Resumption: a fixed volume is marked done in the cache state table only when its walk
 // completes and the queue holds no Initial-priority path any more (the queue is in memory). An
 // interrupted walk or scan restarts after a service restart, and files already scanned are
@@ -10,8 +12,8 @@
 // Security and impact: the walk runs on its own thread in THREAD_MODE_BACKGROUND_BEGIN (low CPU
 // and I/O priority), does not traverse reparse points (no junction loops, no redirection) and
 // skips offline/cloud-only files and the exclusions.
-// Debug builds can limit fixed-volume walks to configured directories (Dlp:VerificationScanRoots,
-// event 1603) for VM verification; Release builds always walk whole volumes.
+// Debug builds can replace the scope with configured directories (Dlp:VerificationScanRoots,
+// event 1603) for VM verification; Release builds always use the scope.
 
 using Dlp.Service.Cache;
 using Dlp.Service.Hosting;
@@ -47,6 +49,7 @@ public sealed partial class InitialScanner : BackgroundService
     private readonly HashSet<string> _awaitingDrain = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _signal = new(0);
     private readonly string[] _walkLimits;
+    private readonly IScanScope? _scope;
     private long _enumerated;
     private volatile string? _active;
 
@@ -61,8 +64,9 @@ public sealed partial class InitialScanner : BackgroundService
     /// Debug verification builds only: directories walked instead of the fixed volume they are on.
     /// Null or empty in production.
     /// </param>
+    /// <param name="scope">Initial-scan scope for fixed volumes; null walks whole volumes (tests).</param>
     public InitialScanner(ScanQueue queue, ScanExclusions exclusions, IVolumeCatalog volumes, LabelCache cache,
-        AgentState state, ILogger<InitialScanner> logger, IEnumerable<string>? walkLimits = null)
+        AgentState state, ILogger<InitialScanner> logger, IEnumerable<string>? walkLimits = null, IScanScope? scope = null)
     {
         _queue = queue;
         _exclusions = exclusions;
@@ -70,6 +74,7 @@ public sealed partial class InitialScanner : BackgroundService
         _cache = cache;
         _state = state;
         _logger = logger;
+        _scope = scope;
         _walkLimits = [.. (walkLimits ?? [])
             .Where(p => !string.IsNullOrWhiteSpace(p))
             .Select(p => Path.TrimEndingDirectorySeparator(Path.GetFullPath(p)))
@@ -94,13 +99,17 @@ public sealed partial class InitialScanner : BackgroundService
         }
     }
 
-    /// <summary>Requests a walk of <paramref name="root"/> (ignored if already requested).</summary>
+    /// <summary>
+    /// Requests a walk of <paramref name="root"/> (ignored if already requested). A pending "done"
+    /// mark from an earlier walk is cancelled, so the volume is marked done only after the new walk.
+    /// </summary>
     /// <param name="root">Volume root or directory.</param>
     public void RequestScan(string root)
     {
         ArgumentException.ThrowIfNullOrEmpty(root);
         lock (_gate)
         {
+            _awaitingDrain.Remove(root);
             if (!_requested.Add(root))
             {
                 return;
@@ -110,6 +119,31 @@ public sealed partial class InitialScanner : BackgroundService
         }
 
         _signal.Release();
+    }
+
+    /// <summary>
+    /// Requests the initial walk of a fixed volume unless it is done, queued, being walked or
+    /// waiting for its queued files to drain (volumes mounted after the service started).
+    /// </summary>
+    /// <param name="root">Volume root.</param>
+    public void EnsureInitialScan(string root)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(root);
+        if (_cache.GetState(StateKey(root)) == DoneValue)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_requested.Contains(root) || _awaitingDrain.Contains(root)
+                || string.Equals(_active, root, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+        }
+
+        RequestScan(root);
     }
 
     /// <summary>Forgets completed walks and requests every fixed volume again (dlpctl rescan).</summary>
@@ -127,22 +161,34 @@ public sealed partial class InitialScanner : BackgroundService
     }
 
     /// <summary>
-    /// Directories walked for a requested root: the root itself, or, when walk limits are
-    /// configured and the root is a fixed volume, only the existing limit directories on it.
+    /// Directories walked for a requested root. Removable volumes and explicit directories are
+    /// walked whole. For a fixed volume the walk covers the scan scope on it (REV7.2 4.3: user
+    /// profiles and configured shared folders); Debug verification limits replace the scope.
+    /// Without a scope (tests) the whole fixed volume is walked.
     /// </summary>
     /// <param name="root">Requested root.</param>
     /// <returns>Directories to walk.</returns>
     public IReadOnlyList<string> RootsToWalk(string root)
     {
         ArgumentException.ThrowIfNullOrEmpty(root);
-        if (_walkLimits.Length == 0
-            || !_volumes.GetVolumes().Any(v => !v.Removable && string.Equals(v.Root, root, StringComparison.OrdinalIgnoreCase)))
+        if (!_volumes.GetVolumes().Any(v => !v.Removable && string.Equals(v.Root, root, StringComparison.OrdinalIgnoreCase)))
         {
             return [root];
         }
 
-        return [.. _walkLimits.Where(limit =>
-            string.Equals(Path.GetPathRoot(limit), root, StringComparison.OrdinalIgnoreCase) && Directory.Exists(limit))];
+        IEnumerable<string>? candidates = _walkLimits.Length > 0 ? _walkLimits : _scope?.Roots();
+        if (candidates is null)
+        {
+            return [root];
+        }
+
+        List<string> onVolume = [.. candidates
+            .Where(dir => string.Equals(Path.GetPathRoot(dir), root, StringComparison.OrdinalIgnoreCase) && Directory.Exists(dir))
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
+
+        // Drop directories nested in another one so no file is queued twice.
+        return [.. onVolume.Where(dir => !onVolume.Any(other => !string.Equals(other, dir, StringComparison.OrdinalIgnoreCase)
+            && dir.StartsWith(Path.TrimEndingDirectorySeparator(other) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))];
     }
 
     /// <summary>Walks one root synchronously on the calling thread (the service uses a dedicated thread).</summary>
@@ -301,7 +347,8 @@ public sealed partial class InitialScanner : BackgroundService
                 return 0;
             }
 
-            drained = [.. _awaitingDrain.Where(r => !_requested.Contains(r))];
+            drained = [.. _awaitingDrain.Where(r => !_requested.Contains(r)
+                && !string.Equals(_active, r, StringComparison.OrdinalIgnoreCase))];
             _awaitingDrain.ExceptWith(drained);
         }
 

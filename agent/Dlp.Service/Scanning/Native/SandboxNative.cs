@@ -159,6 +159,7 @@ internal static partial class SandboxNative
     /// child-process policy both refuse (the worker then dies with STATUS_DLL_INIT_FAILED).
     /// </summary>
     public const uint DetachedProcess = 0x0000_0008;
+    public const uint BelowNormalPriorityClass = 0x0000_4000;
 
     public const int StartfUseStdHandles = 0x0000_0100;
 

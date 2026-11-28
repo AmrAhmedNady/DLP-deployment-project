@@ -60,7 +60,11 @@ internal static partial class FileNative
     public const uint ReparseTagNameSurrogate = 0x2000_0000;
 
     public const int FileAttributeTagInfoClass = 9;
+    public const int FileIoPriorityHintInfoClass = 12;
     public const int FileIdInfoClass = 18;
+
+    /// <summary>PRIORITY_HINT IoPriorityHintVeryLow (background I/O for this handle only).</summary>
+    public const int IoPriorityHintVeryLow = 0;
 
     /// <summary>FSCTL_READ_FILE_USN_DATA.</summary>
     public const uint FsctlReadFileUsnData = 0x0009_00EB;
@@ -77,6 +81,10 @@ internal static partial class FileNative
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static unsafe partial bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, void* info, uint size);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static unsafe partial bool SetFileInformationByHandle(SafeFileHandle file, int infoClass, void* info, uint size);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

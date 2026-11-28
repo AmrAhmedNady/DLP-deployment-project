@@ -76,10 +76,12 @@ IList<string>? walkLimits = agentOptions.VerificationScanRoots;
 #else
 IList<string>? walkLimits = null;
 #endif
+builder.Services.AddSingleton<IScanScope>(sp => new SystemScanScope(
+    agentOptions.SharedFolders, sp.GetRequiredService<ILogger<SystemScanScope>>()));
 builder.Services.AddSingleton(sp => new InitialScanner(
     sp.GetRequiredService<ScanQueue>(), sp.GetRequiredService<ScanExclusions>(), sp.GetRequiredService<IVolumeCatalog>(),
     sp.GetRequiredService<LabelCache>(), sp.GetRequiredService<AgentState>(), sp.GetRequiredService<ILogger<InitialScanner>>(),
-    walkLimits));
+    walkLimits, sp.GetRequiredService<IScanScope>()));
 builder.Services.AddSingleton<FileMonitor>();
 builder.Services.AddSingleton<RemovableMediaWatcher>();
 

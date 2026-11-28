@@ -25,6 +25,12 @@ public sealed class AgentOptions
     /// <summary>Days after which cache entries for files not seen are pruned (REV7.2 4.3: 90).</summary>
     public int CacheRetentionDays { get; set; } = 90;
 
+    /// <summary>
+    /// Local shared folders covered by the initial scan in addition to user profiles (REV7.2 4.3),
+    /// for example a file-share root on a data volume. Absolute local paths only.
+    /// </summary>
+    public IList<string> SharedFolders { get; } = new List<string>();
+
 #if DEBUG
     /// <summary>
     /// Debug builds only (tools/verify): directories that replace the initial walk of the fixed

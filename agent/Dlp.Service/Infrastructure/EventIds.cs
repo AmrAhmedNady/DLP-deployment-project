@@ -89,6 +89,9 @@ public static class EventIds
     /// <summary>Debug verification build: initial scans of fixed volumes are limited to configured directories.</summary>
     public const int InitialScanLimited = 1603;
 
+    /// <summary>A configured shared folder is not an absolute local directory and is ignored.</summary>
+    public const int InitialScanFolderIgnored = 1604;
+
     /// <summary>A fixed volume's change journal cannot be opened.</summary>
     public const int MonitorVolumeUnavailable = 1610;
 
@@ -100,6 +103,9 @@ public static class EventIds
 
     /// <summary>A file monitor cycle failed; it is retried at the next interval.</summary>
     public const int MonitorCycleFailed = 1613;
+
+    /// <summary>A deleted change journal was re-created so monitoring resumes.</summary>
+    public const int MonitorJournalCreated = 1614;
 
     /// <summary>Removable volume attached or detached.</summary>
     public const int RemovableVolumeChanged = 1620;

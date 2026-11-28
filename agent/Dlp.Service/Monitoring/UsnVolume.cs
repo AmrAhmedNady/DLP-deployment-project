@@ -83,16 +83,41 @@ public sealed class UsnVolume : IDisposable
     }
 
     /// <summary>Queries the journal; null when it is not active (the caller falls back to a rescan).</summary>
+    /// <param name="notActive">True when the volume supports a journal but none exists (deleted).</param>
     /// <returns>State or null.</returns>
-    public unsafe UsnJournalState? Query()
+    public unsafe UsnJournalState? Query(out bool notActive)
     {
         UsnJournalData data;
         if (!UsnNative.DeviceIoControl(_volume, UsnNative.FsctlQueryUsnJournal, null, 0, &data, (uint)sizeof(UsnJournalData), out _, 0))
         {
+            notActive = System.Runtime.InteropServices.Marshal.GetLastPInvokeError() == UsnNative.ErrorJournalNotActive;
             return null;
         }
 
+        notActive = false;
         return new UsnJournalState(data.UsnJournalId, data.FirstUsn, data.NextUsn);
+    }
+
+    /// <summary>
+    /// Creates the change journal with Windows' default sizes after it was deleted (for example
+    /// with "fsutil usn deletejournal"), so monitoring resumes instead of stopping for good.
+    /// </summary>
+    /// <returns>True when the journal now exists.</returns>
+    public unsafe bool TryCreateJournal()
+    {
+        using SafeFileHandle volume = UsnNative.CreateFile($@"\\.\{Letter}:", UsnNative.GenericRead | UsnNative.GenericWrite,
+            UsnNative.ShareAll, 0, UsnNative.OpenExisting, 0, 0);
+        if (volume.IsInvalid)
+        {
+            return false;
+        }
+
+        var data = new CreateUsnJournalData
+        {
+            MaximumSize = UsnNative.DefaultJournalMaximumSize,
+            AllocationDelta = UsnNative.DefaultJournalAllocationDelta,
+        };
+        return UsnNative.DeviceIoControl(volume, UsnNative.FsctlCreateUsnJournal, &data, (uint)sizeof(CreateUsnJournalData), null, 0, out _, 0);
     }
 
     /// <summary>Reads records from <paramref name="startUsn"/> without waiting.</summary>
