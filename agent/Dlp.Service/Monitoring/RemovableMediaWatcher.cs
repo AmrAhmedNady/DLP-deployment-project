@@ -32,6 +32,7 @@ public sealed partial class RemovableMediaWatcher : BackgroundService
     private readonly Dictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
     private readonly ChangeDebouncer<string> _debouncer;
     private readonly HashSet<string> _overflowed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _failedRoots = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _gate = new();
 
     /// <summary>Creates the watcher.</summary>
@@ -80,17 +81,30 @@ public sealed partial class RemovableMediaWatcher : BackgroundService
                 _watchers.Remove(gone);
                 LogVolume(_logger, "detached");
             }
+
+            _failedRoots.RemoveWhere(r => !roots.Contains(r, StringComparer.OrdinalIgnoreCase));
         }
 
         foreach (string root in roots)
         {
-            bool added;
+            bool added = false;
             lock (_gate)
             {
-                added = !_watchers.ContainsKey(root);
-                if (added)
+                if (!_watchers.ContainsKey(root))
                 {
-                    _watchers[root] = CreateWatcher(root);
+                    try
+                    {
+                        _watchers[root] = CreateWatcher(root);
+                        added = true;
+                        _failedRoots.Remove(root);
+                    }
+                    catch (Exception ex) when (IsWatcherFailure(ex))
+                    {
+                        if (_failedRoots.Add(root))
+                        {
+                            LogWatcherFailed(_logger, char.ToUpperInvariant(root[0]), ex.GetType().Name);
+                        }
+                    }
                 }
             }
 
@@ -155,13 +169,20 @@ public sealed partial class RemovableMediaWatcher : BackgroundService
         {
             do
             {
-                if (_time.GetUtcNow() >= nextPoll)
+                try
                 {
-                    Reconcile([.. _volumes.GetVolumes().Where(v => v.Removable).Select(v => v.Root)]);
-                    nextPoll = _time.GetUtcNow() + DrivePollInterval;
-                }
+                    if (_time.GetUtcNow() >= nextPoll)
+                    {
+                        nextPoll = _time.GetUtcNow() + DrivePollInterval;
+                        Reconcile([.. _volumes.GetVolumes().Where(v => v.Removable).Select(v => v.Root)]);
+                    }
 
-                Flush();
+                    Flush();
+                }
+                catch (Exception ex) when (IsWatcherFailure(ex))
+                {
+                    LogCycleFailed(_logger, ex.GetType().Name);
+                }
             }
             while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
         }
@@ -169,6 +190,12 @@ public sealed partial class RemovableMediaWatcher : BackgroundService
         {
         }
     }
+
+    /// <summary>Errors from a volume that vanished or is not accessible; the service keeps running.</summary>
+    /// <param name="ex">Exception.</param>
+    /// <returns>True when the exception is expected from removable media.</returns>
+    private static bool IsWatcherFailure(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception;
 
     private FileSystemWatcher CreateWatcher(string root)
     {
@@ -178,6 +205,21 @@ public sealed partial class RemovableMediaWatcher : BackgroundService
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
             InternalBufferSize = WatcherBufferBytes,
         };
+        try
+        {
+            Subscribe(watcher, root);
+            watcher.EnableRaisingEvents = true;
+            return watcher;
+        }
+        catch
+        {
+            watcher.Dispose();
+            throw;
+        }
+    }
+
+    private void Subscribe(FileSystemWatcher watcher, string root)
+    {
         watcher.Created += (_, e) => Touch(root, e.FullPath);
         watcher.Changed += (_, e) => Touch(root, e.FullPath);
         watcher.Renamed += (_, e) => Touch(root, e.FullPath);
@@ -195,8 +237,6 @@ public sealed partial class RemovableMediaWatcher : BackgroundService
                 _overflowed.Add(root);
             }
         };
-        watcher.EnableRaisingEvents = true;
-        return watcher;
     }
 
     private void Touch(string root, string path)
@@ -221,4 +261,12 @@ public sealed partial class RemovableMediaWatcher : BackgroundService
     [LoggerMessage(EventId = EventIds.RemovableWatcherOverflow, Level = LogLevel.Warning,
         Message = "removable volume watcher lost events; a rescan of the volume was requested")]
     private static partial void LogOverflow(ILogger logger);
+
+    [LoggerMessage(EventId = EventIds.RemovableWatcherFailed, Level = LogLevel.Warning,
+        Message = "removable volume {Letter}: cannot be watched ({Error}); retried every poll")]
+    private static partial void LogWatcherFailed(ILogger logger, char letter, string error);
+
+    [LoggerMessage(EventId = EventIds.MonitorCycleFailed, Level = LogLevel.Warning,
+        Message = "removable media cycle failed ({Error}); retried at the next interval")]
+    private static partial void LogCycleFailed(ILogger logger, string error);
 }

@@ -167,7 +167,7 @@ public class CacheTests
 
     /// <summary>Builds a sample entry.</summary>
     /// <returns>Entry.</returns>
-    private static CachedFile Sample() => new()
+    internal static CachedFile Sample() => new()
     {
         VolumeSerial = 0x1234_5678,
         FileId = [1, 2, 3, 4, 5, 6, 7, 8],

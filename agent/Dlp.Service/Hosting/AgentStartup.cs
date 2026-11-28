@@ -25,6 +25,7 @@ public sealed partial class AgentStartup : IHostedService
     private readonly AgentPaths _paths;
     private readonly DataDirectoryStatus _directories;
     private readonly LabelCache _cache;
+    private readonly IColumnProtector _protector;
     private readonly TrustStore _trust;
     private readonly PolicyStore _policy;
     private readonly AgentState _state;
@@ -35,17 +36,19 @@ public sealed partial class AgentStartup : IHostedService
     /// <param name="paths">Agent paths.</param>
     /// <param name="directories">Result of directory preparation.</param>
     /// <param name="cache">Label cache.</param>
+    /// <param name="protector">Column protector (reports a regenerated key).</param>
     /// <param name="trust">Trust store.</param>
     /// <param name="policy">Policy store.</param>
     /// <param name="state">Readiness state.</param>
     /// <param name="lifetime">Host lifetime, used to stop on fatal errors.</param>
     /// <param name="logger">Logger.</param>
-    public AgentStartup(AgentPaths paths, DataDirectoryStatus directories, LabelCache cache, TrustStore trust,
-        PolicyStore policy, AgentState state, IHostApplicationLifetime lifetime, ILogger<AgentStartup> logger)
+    public AgentStartup(AgentPaths paths, DataDirectoryStatus directories, LabelCache cache, IColumnProtector protector,
+        TrustStore trust, PolicyStore policy, AgentState state, IHostApplicationLifetime lifetime, ILogger<AgentStartup> logger)
     {
         _paths = paths;
         _directories = directories;
         _cache = cache;
+        _protector = protector;
         _trust = trust;
         _policy = policy;
         _state = state;
@@ -61,6 +64,11 @@ public sealed partial class AgentStartup : IHostedService
             if (!_directories.AclsApplied)
             {
                 LogNotSystem(_logger, _paths.DataRoot);
+            }
+
+            if (_protector is ColumnProtector { KeyRegenerated: true })
+            {
+                LogColumnKeyRegenerated(_logger);
             }
 
             _cache.Initialize();
@@ -101,6 +109,10 @@ public sealed partial class AgentStartup : IHostedService
     [LoggerMessage(EventId = EventIds.StartupFailed, Level = LogLevel.Critical,
         Message = "DLP service startup failed ({ErrorType}): {Detail}")]
     private static partial void LogStartupFailed(ILogger logger, string errorType, string detail);
+
+    [LoggerMessage(EventId = EventIds.CacheKeyRegenerated, Level = LogLevel.Warning,
+        Message = "label cache column key could not be unprotected and was replaced; cached entries are rescanned")]
+    private static partial void LogColumnKeyRegenerated(ILogger logger);
 
     [LoggerMessage(EventId = EventIds.CacheOpened, Level = LogLevel.Information,
         Message = "label cache opened ({Files} file entries)")]

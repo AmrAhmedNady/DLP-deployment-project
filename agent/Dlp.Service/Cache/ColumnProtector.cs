@@ -59,20 +59,47 @@ public sealed class ColumnProtector : IColumnProtector, IDisposable
     }
 
     /// <summary>
+    /// True when the stored key could not be unprotected (corrupt, wrong length, or created under
+    /// another account) and a new key replaced it. Rows sealed with the old key then read as cache
+    /// misses and are rewritten on the next scan; the old blob is kept as column.key.unreadable.
+    /// </summary>
+    public bool KeyRegenerated { get; private init; }
+
+    /// <summary>
     /// Loads the DPAPI-protected key from <paramref name="keyPath"/>, or creates and stores a new
-    /// random key if the file does not exist.
+    /// random key if the file does not exist or cannot be unprotected.
     /// </summary>
     /// <param name="keyPath">Path of column.key.</param>
     /// <returns>A protector using that key.</returns>
     public static ColumnProtector LoadOrCreate(string keyPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(keyPath);
-        byte[] key;
+        byte[]? key = null;
+        bool regenerated = false;
         if (File.Exists(keyPath))
         {
-            key = ProtectedData.Unprotect(File.ReadAllBytes(keyPath), DpapiEntropy, DataProtectionScope.CurrentUser);
+            try
+            {
+                key = ProtectedData.Unprotect(File.ReadAllBytes(keyPath), DpapiEntropy, DataProtectionScope.CurrentUser);
+                if (key.Length != KeySize)
+                {
+                    CryptographicOperations.ZeroMemory(key);
+                    key = null;
+                }
+            }
+            catch (CryptographicException)
+            {
+                key = null;
+            }
+
+            if (key is null)
+            {
+                File.Move(keyPath, keyPath + ".unreadable", overwrite: true);
+                regenerated = true;
+            }
         }
-        else
+
+        if (key is null)
         {
             key = RandomNumberGenerator.GetBytes(KeySize);
             byte[] blob = ProtectedData.Protect(key, DpapiEntropy, DataProtectionScope.CurrentUser);
@@ -81,7 +108,7 @@ public sealed class ColumnProtector : IColumnProtector, IDisposable
 
         try
         {
-            return new ColumnProtector(key);
+            return new ColumnProtector(key) { KeyRegenerated = regenerated };
         }
         finally
         {

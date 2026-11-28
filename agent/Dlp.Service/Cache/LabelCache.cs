@@ -9,6 +9,7 @@
 
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Dlp.Detection;
 using Microsoft.Data.Sqlite;
@@ -213,7 +214,7 @@ public sealed class LabelCache
         command.Parameters.AddWithValue("$lw", lastWriteUtcTicks);
         command.Parameters.AddWithValue("$usn", usn);
         using SqliteDataReader reader = command.ExecuteReader();
-        return reader.Read() ? ReadFile(reader) : null;
+        return reader.Read() ? TryReadFile(reader) : null;
     }
 
     /// <summary>Returns the entry for a file ID whether or not it is still fresh (dlpctl file).</summary>
@@ -229,7 +230,7 @@ public sealed class LabelCache
         command.Parameters.AddWithValue("$vol", volumeSerial);
         command.Parameters.AddWithValue("$fid", fileId);
         using SqliteDataReader reader = command.ExecuteReader();
-        return reader.Read() ? ReadFile(reader) : null;
+        return reader.Read() ? TryReadFile(reader) : null;
     }
 
     /// <summary>Returns every cached file with the given SHA-256 (flag matching and inventory).</summary>
@@ -246,7 +247,10 @@ public sealed class LabelCache
         var result = new List<CachedFile>();
         while (reader.Read())
         {
-            result.Add(ReadFile(reader));
+            if (TryReadFile(reader) is { } file)
+            {
+                result.Add(file);
+            }
         }
 
         return result;
@@ -388,6 +392,25 @@ public sealed class LabelCache
         connection.Open();
         Execute(connection, "PRAGMA secure_delete = ON; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
         return connection;
+    }
+
+    /// <summary>
+    /// Maps a row of <c>files</c> to a <see cref="CachedFile"/>. A row whose path or name no
+    /// longer decrypts (column key regenerated, or tampered row) is treated as a cache miss, so the
+    /// file is rescanned and the row rewritten under the current key.
+    /// </summary>
+    /// <param name="r">Reader positioned on a row.</param>
+    /// <returns>The entry, or null when it cannot be decrypted.</returns>
+    private CachedFile? TryReadFile(SqliteDataReader r)
+    {
+        try
+        {
+            return ReadFile(r);
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Maps a row of <c>files</c> to a <see cref="CachedFile"/>, decrypting path and name.</summary>

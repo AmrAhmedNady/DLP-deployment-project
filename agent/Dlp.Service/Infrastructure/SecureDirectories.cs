@@ -53,20 +53,37 @@ public static class SecureDirectories
         // The root is secured first so that subdirectories are created under a protected ACL.
         foreach (string directory in systemOnly)
         {
-            Directory.CreateDirectory(directory);
+            CreateRealDirectory(directory);
             if (system)
             {
                 ApplyAcl(directory, adminsCanModify: false);
             }
         }
 
-        Directory.CreateDirectory(paths.PolicyInboxDirectory);
+        CreateRealDirectory(paths.PolicyInboxDirectory);
         if (system)
         {
             ApplyAcl(paths.PolicyInboxDirectory, adminsCanModify: true);
         }
 
         return new DataDirectoryStatus(system);
+    }
+
+    /// <summary>
+    /// Creates <paramref name="directory"/> and refuses it if it is a junction or symbolic link.
+    /// Standard users can create folders under %ProgramData%; a planted link would otherwise make
+    /// SYSTEM re-ACL, and later write key material into, a directory of the attacker's choosing.
+    /// </summary>
+    /// <param name="directory">Directory path.</param>
+    /// <exception cref="IOException">If the directory is a reparse point.</exception>
+    internal static void CreateRealDirectory(string directory)
+    {
+        DirectoryInfo info = Directory.CreateDirectory(directory);
+        info.Refresh();
+        if (info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            throw new IOException("A data directory is a junction or symbolic link; refusing to use it.");
+        }
     }
 
     /// <summary>

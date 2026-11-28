@@ -110,8 +110,9 @@ public sealed partial class PolicyStore
     }
 
     /// <summary>
-    /// Verifies and installs a bundle waiting in the inbox, if any. The inbox files are deleted
-    /// afterwards whether or not they were accepted.
+    /// Verifies and installs a bundle waiting in the inbox, if any. Files that were read are
+    /// deleted whether or not they were accepted; files that cannot be read yet (still being
+    /// written, locked) are left for the next cycle. Never throws for inbox content.
     /// </summary>
     /// <returns>True if a new bundle was installed.</returns>
     public bool ProcessInbox()
@@ -123,14 +124,32 @@ public sealed partial class PolicyStore
             return false;
         }
 
+        byte[] document;
+        byte[] signature;
         try
         {
-            return TryInstall(ReadBounded(json), ReadBounded(sig));
+            document = ReadBounded(json);
+            signature = ReadBounded(sig);
+        }
+        catch (TrustVerificationException ex)
+        {
+            LogRejected(_logger, ex.Failure, ex.Message);
+            DeleteInbox(json, sig);
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LogIoFailed(_logger, "inbox read", ex.GetType().Name);
+            return false;
+        }
+
+        try
+        {
+            return TryInstall(document, signature);
         }
         finally
         {
-            File.Delete(json);
-            File.Delete(sig);
+            DeleteInbox(json, sig);
         }
     }
 
@@ -163,9 +182,18 @@ public sealed partial class PolicyStore
                 return false;
             }
 
-            Directory.CreateDirectory(_paths.PolicyDirectory);
-            AtomicFile.WriteAllBytes(VersionPath(header.Version, "sig"), signature);
-            AtomicFile.WriteAllBytes(VersionPath(header.Version, "json"), document);
+            try
+            {
+                Directory.CreateDirectory(_paths.PolicyDirectory);
+                AtomicFile.WriteAllBytes(VersionPath(header.Version, "sig"), signature);
+                AtomicFile.WriteAllBytes(VersionPath(header.Version, "json"), document);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                LogIoFailed(_logger, "bundle write", ex.GetType().Name);
+                return false;
+            }
+
             _cache.SetState(InstalledVersionKey, header.Version.ToString(CultureInfo.InvariantCulture));
             _current = new InstalledPolicy(header, bundle);
             _signerNotCurrent = false;
@@ -260,13 +288,36 @@ public sealed partial class PolicyStore
     /// <param name="keep">Version to keep.</param>
     private void DeleteOlderVersions(long keep)
     {
-        foreach (string file in Directory.EnumerateFiles(_paths.PolicyDirectory, "v*.*"))
+        try
         {
-            string stem = Path.GetFileNameWithoutExtension(file);
-            if (long.TryParse(stem.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out long v) && v < keep)
+            foreach (string file in Directory.EnumerateFiles(_paths.PolicyDirectory, "v*.*"))
             {
-                File.Delete(file);
+                string stem = Path.GetFileNameWithoutExtension(file);
+                if (long.TryParse(stem.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out long v) && v < keep)
+                {
+                    File.Delete(file);
+                }
             }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LogIoFailed(_logger, "old bundle cleanup", ex.GetType().Name);
+        }
+    }
+
+    /// <summary>Deletes the inbox pair; a failure is logged and retried on the next cycle.</summary>
+    /// <param name="json">Inbox policy.json.</param>
+    /// <param name="sig">Inbox policy.sig.</param>
+    private void DeleteInbox(string json, string sig)
+    {
+        try
+        {
+            File.Delete(json);
+            File.Delete(sig);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LogIoFailed(_logger, "inbox delete", ex.GetType().Name);
         }
     }
 
@@ -311,6 +362,10 @@ public sealed partial class PolicyStore
     [LoggerMessage(EventId = EventIds.PolicySignerNotCurrent, Level = LogLevel.Critical,
         Message = "enforced policy v{Version} is signed by '{SignedBy}', which trust manifest v{TrustVersion} no longer lists; still enforced until a newer bundle arrives")]
     private static partial void LogSignerNotCurrent(ILogger logger, long version, string signedBy, long trustVersion);
+
+    [LoggerMessage(EventId = EventIds.PolicyIoFailed, Level = LogLevel.Warning,
+        Message = "policy {Operation} failed ({Error}); retried on the next cycle")]
+    private static partial void LogIoFailed(ILogger logger, string operation, string error);
 
     [LoggerMessage(EventId = EventIds.PolicyMissing, Level = LogLevel.Warning,
         Message = "no policy bundle installed yet")]

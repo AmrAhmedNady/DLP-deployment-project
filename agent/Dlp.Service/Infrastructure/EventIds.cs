@@ -47,6 +47,9 @@ public static class EventIds
     /// <summary>Enforced bundle is signed by a key the current manifest no longer lists (revoked or rotated out).</summary>
     public const int PolicySignerNotCurrent = 1204;
 
+    /// <summary>A policy inbox file or bundle installation could not be read or written; retried later.</summary>
+    public const int PolicyIoFailed = 1205;
+
     /// <summary>Label cache opened.</summary>
     public const int CacheOpened = 1300;
 
@@ -55,6 +58,9 @@ public static class EventIds
 
     /// <summary>A maintenance cycle failed and will be retried.</summary>
     public const int MaintenanceFailed = 1302;
+
+    /// <summary>The cache column key could not be unprotected and was regenerated.</summary>
+    public const int CacheKeyRegenerated = 1303;
 
     /// <summary>Admin pipe request handled or refused.</summary>
     public const int AdminPipe = 1400;
@@ -100,4 +106,7 @@ public static class EventIds
 
     /// <summary>A removable-volume watcher lost events; a rescan was requested.</summary>
     public const int RemovableWatcherOverflow = 1621;
+
+    /// <summary>A removable volume could not be watched (removed during attach, access denied); retried.</summary>
+    public const int RemovableWatcherFailed = 1622;
 }
