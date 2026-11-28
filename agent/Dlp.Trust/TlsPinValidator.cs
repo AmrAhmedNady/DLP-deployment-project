@@ -57,15 +57,23 @@ public static class TlsPinValidator
             return false;
         }
 
-        foreach (X509Certificate2 candidate in presented)
+        var certificates = presented.ToList();
+        try
         {
-            string pin = ComputePin(candidate);
-            bool pinned = string.Equals(pin, pins.Current, StringComparison.Ordinal)
-                || (pins.Backup is not null && string.Equals(pin, pins.Backup, StringComparison.Ordinal));
-            if (pinned && ChainsTo(leaf, candidate, now))
+            foreach (X509Certificate2 candidate in certificates)
             {
-                return true;
+                string pin = ComputePin(candidate);
+                bool pinned = string.Equals(pin, pins.Current, StringComparison.Ordinal)
+                    || (pins.Backup is not null && string.Equals(pin, pins.Backup, StringComparison.Ordinal));
+                if (pinned && ChainsTo(leaf, candidate, certificates, now))
+                {
+                    return true;
+                }
             }
+        }
+        catch (CryptographicException)
+        {
+            return false;
         }
 
         return false;
@@ -73,17 +81,28 @@ public static class TlsPinValidator
 
     /// <summary>
     /// Builds the chain from <paramref name="leaf"/> with <paramref name="anchor"/> as the only
-    /// trusted root and requires a fully valid chain ending at that anchor.
+    /// trusted root and requires a fully valid chain ending at that anchor. The other presented
+    /// certificates are available as intermediates only; they never act as trust anchors.
     /// </summary>
     /// <param name="leaf">Server certificate.</param>
     /// <param name="anchor">Pinned CA certificate.</param>
+    /// <param name="presented">All certificates sent by the server.</param>
     /// <param name="now">Validation time.</param>
     /// <returns>True when the chain is valid and terminates at the anchor.</returns>
-    private static bool ChainsTo(X509Certificate2 leaf, X509Certificate2 anchor, DateTimeOffset now)
+    private static bool ChainsTo(
+        X509Certificate2 leaf, X509Certificate2 anchor, List<X509Certificate2> presented, DateTimeOffset now)
     {
         using var chain = new X509Chain();
         chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
         chain.ChainPolicy.CustomTrustStore.Add(anchor);
+        foreach (X509Certificate2 certificate in presented)
+        {
+            if (!ReferenceEquals(certificate, anchor))
+            {
+                chain.ChainPolicy.ExtraStore.Add(certificate);
+            }
+        }
+
         chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
         chain.ChainPolicy.VerificationTime = now.UtcDateTime;
         chain.ChainPolicy.DisableCertificateDownloads = true;

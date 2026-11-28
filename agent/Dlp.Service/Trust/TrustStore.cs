@@ -152,7 +152,11 @@ public sealed partial class TrustStore
             TrustManifest accepted;
             try
             {
-                accepted = chain.AcceptNext(envelope, _time.GetUtcNow());
+                accepted = chain.AcceptNext(envelope, _time.GetUtcNow(), verified =>
+                {
+                    AtomicFile.WriteAllBytes(PersistedPath(verified.Version, "sig"), envelope.Signature);
+                    AtomicFile.WriteAllBytes(PersistedPath(verified.Version, "json"), envelope.Manifest);
+                });
             }
             catch (TrustVerificationException ex)
             {
@@ -160,8 +164,6 @@ public sealed partial class TrustStore
                 throw;
             }
 
-            AtomicFile.WriteAllBytes(PersistedPath(accepted.Version, "sig"), envelope.Signature);
-            AtomicFile.WriteAllBytes(PersistedPath(accepted.Version, "json"), envelope.Manifest);
             Source = TrustSource.Persisted;
             LogAccepted(_logger, accepted.Version, "served");
             return accepted;

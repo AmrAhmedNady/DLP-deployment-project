@@ -59,13 +59,13 @@ public static class DelegatedVerifier
                 "Trusted manifest is expired; new bundles and releases are frozen until a newer manifest is accepted.");
         }
 
-        TrustedKey signer = FindValidSigner(KeysFor(kind, manifest), document, signature);
+        TrustedKey signer = FindValidSigner(KeysFor(kind, manifest), document, signature, ClaimedSigner(document));
+        VerifiedDocument header = ReadHeader(document, signer);
         if (signer.Expires is { } expires && now >= expires)
         {
             throw new TrustVerificationException(TrustFailure.SigningKeyExpired, $"Signing key '{signer.Id}' has expired.");
         }
 
-        VerifiedDocument header = ReadHeader(document, signer);
         if (header.Version <= installedVersion)
         {
             throw new TrustVerificationException(TrustFailure.Downgrade,
@@ -92,7 +92,7 @@ public static class DelegatedVerifier
     {
         ArgumentNullException.ThrowIfNull(chain);
         var keys = chain.SelectMany(m => KeysFor(kind, m)).ToList();
-        TrustedKey signer = FindValidSigner(keys, document, signature);
+        TrustedKey signer = FindValidSigner(keys, document, signature, ClaimedSigner(document));
         return ReadHeader(document, signer);
     }
 
@@ -103,32 +103,75 @@ public static class DelegatedVerifier
     private static IReadOnlyList<TrustedKey> KeysFor(DelegatedKind kind, TrustManifest manifest) =>
         kind == DelegatedKind.PolicyBundle ? manifest.PolicySigningKeys : manifest.ReleaseSigningKeys;
 
-    /// <summary>Returns the first listed key that produced a valid signature.</summary>
+    /// <summary>
+    /// Returns the listed key named by <paramref name="claimedId"/> if it produced a valid
+    /// signature, otherwise the first listed key that did (which then fails the signed_by check).
+    /// Preferring the claimed signer means an extra signature from another or expired key in a
+    /// multi-signature sidecar cannot cause a valid document to be rejected.
+    /// </summary>
     /// <param name="keys">Candidate keys.</param>
     /// <param name="document">Signed bytes.</param>
     /// <param name="signature">Sidecar bytes.</param>
+    /// <param name="claimedId">signed_by from the document, or null if it could not be read.</param>
     /// <returns>The signing key.</returns>
-    private static TrustedKey FindValidSigner(IReadOnlyList<TrustedKey> keys, byte[] document, byte[] signature)
+    private static TrustedKey FindValidSigner(
+        IReadOnlyList<TrustedKey> keys, byte[] document, byte[] signature, string? claimedId)
     {
         if (document.Length > MaxDocumentBytes)
         {
             throw new TrustVerificationException(TrustFailure.TooLarge, "Signed document exceeds the size limit.");
         }
 
+        TrustedKey? fallback = null;
         foreach (DetachedSignature entry in ManifestParser.ParseSignatures(signature))
         {
+            bool claimed = string.Equals(entry.KeyId, claimedId, StringComparison.Ordinal);
+            if (fallback is not null && !claimed)
+            {
+                continue;
+            }
+
             foreach (TrustedKey key in keys)
             {
                 if (string.Equals(key.Id, entry.KeyId, StringComparison.Ordinal)
                     && P256.Verify(key.Spki, document, entry.Signature))
                 {
-                    return key;
+                    if (claimed)
+                    {
+                        return key;
+                    }
+
+                    fallback = key;
+                    break;
                 }
             }
         }
 
-        throw new TrustVerificationException(TrustFailure.UnknownSigner,
+        return fallback ?? throw new TrustVerificationException(TrustFailure.UnknownSigner,
             "No valid signature from a delegated key listed in the trusted manifest.");
+    }
+
+    /// <summary>Reads signed_by before verification, only to choose which signature to check first.</summary>
+    /// <param name="document">Unverified bytes (size-checked by the caller's limit).</param>
+    /// <returns>The claimed key id, or null when the document is not readable JSON.</returns>
+    private static string? ClaimedSigner(byte[] document)
+    {
+        if (document.Length > MaxDocumentBytes)
+        {
+            return null;
+        }
+
+        try
+        {
+            using JsonDocument doc = StrictJson.Parse(document);
+            return doc.RootElement.TryGetProperty("signed_by", out JsonElement value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString()
+                : null;
+        }
+        catch (TrustVerificationException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Reads <c>version</c> and <c>signed_by</c> and checks signed_by against the signer.</summary>

@@ -86,7 +86,8 @@ public static class P256
     }
 
     /// <summary>
-    /// Decodes strict base64: standard alphabet, padding required, no whitespace.
+    /// Decodes strict base64: standard alphabet, padding required, no whitespace, and canonical
+    /// (unused trailing bits zero), so each byte string has exactly one accepted spelling.
     /// </summary>
     /// <param name="value">Base64 text.</param>
     /// <returns>Decoded bytes.</returns>
@@ -100,7 +101,8 @@ public static class P256
         }
 
         byte[] buffer = new byte[value.Length / 4 * 3];
-        if (!Convert.TryFromBase64String(value, buffer, out int written))
+        if (!Convert.TryFromBase64String(value, buffer, out int written)
+            || !string.Equals(Convert.ToBase64String(buffer, 0, written), value, StringComparison.Ordinal))
         {
             throw new TrustVerificationException(TrustFailure.Malformed, "Value is not strict base64.");
         }

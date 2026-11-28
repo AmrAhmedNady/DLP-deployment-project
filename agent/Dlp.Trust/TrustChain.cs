@@ -69,6 +69,37 @@ public sealed class TrustChain
     /// <exception cref="TrustVerificationException">If any rule fails; the chain is unchanged.</exception>
     public TrustManifest AcceptNext(ManifestEnvelope next, DateTimeOffset now, bool enforceExpiry = true)
     {
+        TrustManifest candidate = VerifyNext(next, now, enforceExpiry);
+        _manifests.Add(candidate);
+        return candidate;
+    }
+
+    /// <summary>
+    /// Verifies the successor like <see cref="AcceptNext(ManifestEnvelope, DateTimeOffset, bool)"/>,
+    /// then calls <paramref name="persist"/> and only appends the manifest once it returns, so the
+    /// in-memory chain is never ahead of what is stored on disk.
+    /// </summary>
+    /// <param name="next">Candidate envelope.</param>
+    /// <param name="now">Current time.</param>
+    /// <param name="persist">Stores the verified envelope; an exception leaves the chain unchanged.</param>
+    /// <returns>The accepted manifest.</returns>
+    /// <exception cref="TrustVerificationException">If any rule fails; the chain is unchanged.</exception>
+    public TrustManifest AcceptNext(ManifestEnvelope next, DateTimeOffset now, Action<TrustManifest> persist)
+    {
+        ArgumentNullException.ThrowIfNull(persist);
+        TrustManifest candidate = VerifyNext(next, now, enforceExpiry: true);
+        persist(candidate);
+        _manifests.Add(candidate);
+        return candidate;
+    }
+
+    /// <summary>Checks rules 2-4 for the successor without changing the chain.</summary>
+    /// <param name="next">Candidate envelope.</param>
+    /// <param name="now">Current time.</param>
+    /// <param name="enforceExpiry">False only when replaying the locally persisted chain.</param>
+    /// <returns>The verified manifest.</returns>
+    private TrustManifest VerifyNext(ManifestEnvelope next, DateTimeOffset now, bool enforceExpiry)
+    {
         ArgumentNullException.ThrowIfNull(next);
         ManifestVerifier.VerifyThreshold(Current.ToRootSet(), next.Manifest, next.Signature);
         TrustManifest candidate = ManifestParser.ParseManifest(next.Manifest);
@@ -84,14 +115,13 @@ public sealed class TrustChain
             throw new TrustVerificationException(TrustFailure.ManifestExpired, "Manifest is already expired.");
         }
 
-        _manifests.Add(candidate);
         return candidate;
     }
 
     /// <summary>
     /// Walks the chain: requests current + 1 until the source reports no newer version, verifying
-    /// and accepting each step. <paramref name="onAccepted"/> is called after each acceptance so
-    /// the caller can persist the envelope before the next request.
+    /// and accepting each step. <paramref name="onAccepted"/> persists each verified envelope; the
+    /// manifest becomes <see cref="Current"/> only after it completes.
     /// </summary>
     /// <param name="source">Manifest source.</param>
     /// <param name="timeProvider">Clock.</param>
@@ -118,8 +148,9 @@ public sealed class TrustChain
                 break;
             }
 
-            TrustManifest manifest = AcceptNext(next, timeProvider.GetUtcNow());
+            TrustManifest manifest = VerifyNext(next, timeProvider.GetUtcNow(), enforceExpiry: true);
             await onAccepted(manifest, next).ConfigureAwait(false);
+            _manifests.Add(manifest);
             accepted++;
         }
 

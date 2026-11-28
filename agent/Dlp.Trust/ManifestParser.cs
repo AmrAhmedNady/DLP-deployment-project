@@ -46,9 +46,7 @@ public static class ManifestParser
 
         JsonElement pins = StrictJson.Required(root, "tls_pins", JsonValueKind.Object);
         string current = StrictJson.RequiredString(pins, "current");
-        string? backup = pins.TryGetProperty("backup", out JsonElement b) && b.ValueKind == JsonValueKind.String
-            ? b.GetString()
-            : null;
+        string? backup = pins.TryGetProperty("backup", out _) ? StrictJson.RequiredString(pins, "backup") : null;
         ValidatePin(current);
         if (backup is not null)
         {
