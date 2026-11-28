@@ -42,8 +42,8 @@ Environment notes:
 | A1 Detection library | Done, review defects fixed, 75 tests |
 | A2 Dlp.Trust | Done, 43 tests (shared vectors, chain walk, expiry, hardening, TLS pins) |
 | A3 Service skeleton | Done, "done when" verified by smoke run + 56 tests |
-| A4 Worker sandbox + ScanScheduler | Done: worker, AppContainer + Job sandbox, scheduler; "done when" verified (7 sandbox + 38 scheduler tests) |
-| A5 FileMonitor | Done: USN monitor, initial scan, removable watcher, `dlpctl rescan` (35 tests); live journal read needs an elevated VM check (L9) |
+| A4 Worker sandbox + ScanScheduler | Done and VM-verified under the LocalSystem service (private worker desktop, D11): 40,159 files scanned, 0 worker failures |
+| A5 FileMonitor | Done and VM-verified: `Verify-A5.ps1` full run 23/23 (journal, initial scan, live changes, restart replay, cache rescan, journal reset, FAT32 USB); see section 5 |
 | A6-A14 | Not started (out of scope of this pass) |
 
 ## 4. Finished steps (log)
@@ -437,9 +437,11 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 | 2b. `Verify-A5.ps1` full walk (before release) | Run 1 aborted after the first checks (service LocalSystem PASS, journal C: PASS): a script bug, `.Count` on an empty event result under PowerShell 5.1 strict mode; fixed in `cef62a6`. Run 2 invalid: leftover data from run 1 (the wipe failed on the SYSTEM-only directory), so the initial scan was skipped as "done"; it exposed the early-done bug and a false exclusions FAIL (outbox noise). All fixed, see section 4.13 notes. Under the LocalSystem service every scanned file was a worker failure (71 of 71); root cause `0xC0000142`, fixed in `4adcc8b` (private worker desktop, D11). The script fails when worker failures exceed 10% of scans. Rerun pending after the quick run passes | 2026-11-27 |
 | 2c. `Verify-A5.ps1 -UsbDrive E: -IncludeJournalReset` full walk at `3fac407` | 22/23 PASS. Initial inventory of C: 60.9 min (33,880 files walked, 33,922 scanned, 0 worker failures, outbox 1,008); rescan 99.8% cache hits in 0.4 min; journal reset recovered. **FAIL: file on the USB stick not labelled (`open io_error`)**: FAT/exFAT do not implement `FileAttributeTagInfo`, so `ScanFile.TryOpen` rejected every removable file. Fixed in `a8314f9` (section 4.13). The VM restarted afterwards for Windows Update (now build 19045.6456) | 2026-11-28 |
 | 2d. Part 1 and `Verify-A5.ps1 -Quick -UsbDrive E:` at `a00ea3c` (FAT32 stick) | PASS: 259/259 tests; 20/20 checks, including "File copied to USB labelled within 30 s" (entry current, Confidential). FAT/exFAT fix verified | 2026-11-28 |
+| 2e. Final full run `Verify-A5.ps1 -UsbDrive E: -IncludeJournalReset` at `3ca6b3f` | **PASS, 23/23.** Initial inventory of C: 68.9 min (40,101 walked, 40,159 scanned, 0 worker failures, outbox 1,510); rescan 99.9% cache hits in 0.5 min; journal reset recovered; FAT32 USB file labelled. Transcript `C:\DlpVerify-full2.txt` on the VM | 2026-11-28 |
 | 3. Manual checks (Process Explorer, logs, ACLs, symlink) | After the full run: `%ProgramData%\Dlp` ACL is `NT AUTHORITY\SYSTEM:(OI)(CI)(F)` only (an elevated admin gets access denied; read via a one-off SYSTEM scheduled task); no file paths in the logs or in the last 300 Dlp events. Symlink skip verified by `SymbolicLink_IsSkipped` (row 1b). Process Explorer check of the worker pending | 2026-11-28 |
 
-1. Verify on an elevated test VM with `tools/verify/Verify-A5.ps1`. The script installs the Debug
+1. Done 2026-11-28 (row 2e above; only the optional Process Explorer look at a worker remains).
+   Verify on an elevated test VM with `tools/verify/Verify-A5.ps1`. The script installs the Debug
    build as a LocalSystem service under `%ProgramFiles%\DlpTest`, checks everything below
    through `dlpctl file`, `dlpctl status` and Event Log IDs, prints a PASS/FAIL table, and exits 1 on any
    failure. Remove the installation afterwards with `-Cleanup`. `-Quick` limits the initial
