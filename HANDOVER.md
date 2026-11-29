@@ -4,7 +4,7 @@ Living document, updated with every finished step. Authoritative design: ARCH-DL
 IMPL-DLP-01 rev 1.1 (IMPL). This file records what is built, how, which options were chosen and why,
 and what is still pending.
 
-Last updated: 2026-11-28 (A1-A5 audit remediation committed, section 4.14; VM re-verification next, then A6)
+Last updated: 2026-11-29 (A1-A5 audit remediation done and VM-verified, section 4.14; A6 next)
 
 ## 1. Repository and scope
 
@@ -44,7 +44,7 @@ Environment notes:
 | A3 Service skeleton | Done, "done when" verified by smoke run + 56 tests |
 | A4 Worker sandbox + ScanScheduler | Done and VM-verified under the LocalSystem service (private worker desktop, D11): 40,159 files scanned, 0 worker failures |
 | A5 FileMonitor | Done and VM-verified: `Verify-A5.ps1` full run 23/23 (journal, initial scan, live changes, restart replay, cache rescan, journal reset, FAT32 USB); see section 5 |
-| A1-A5 audit remediation | High and Medium findings fixed with regression tests (section 4.14); builds 0 warnings; VM re-verification pending (section 5) |
+| A1-A5 audit remediation | High and Medium findings fixed with regression tests (section 4.14) and VM-verified: 314/314 tests, full `Verify-A5.ps1` run 28/28 |
 | A6-A14 | Not started (out of scope of this pass) |
 
 ## 4. Finished steps (log)
@@ -536,7 +536,8 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 | 2e. Final full run `Verify-A5.ps1 -UsbDrive E: -IncludeJournalReset` at `3ca6b3f` | **PASS, 23/23.** Initial inventory of C: 68.9 min (40,101 walked, 40,159 scanned, 0 worker failures, outbox 1,510); rescan 99.9% cache hits in 0.5 min; journal reset recovered; FAT32 USB file labelled. Transcript `C:\DlpVerify-full2.txt` on the VM | 2026-11-28 |
 | 4a. Audit remediation, Part 1 at `7e5eec2` | PASS: Debug and Release builds 0 warnings; **314/314 tests** (Detection, Trust, Service including all new audit tests) | 2026-11-28 |
 | 4b. Audit remediation, `Verify-A5.ps1 -Quick -UsbDrive E: -IncludeJournalReset` at `7e5eec2` | 26/28 checks PASS: the shared-folder inventory, the out-of-scope skip, journal reset and monitoring after a running deletion all pass. Two FAILs were problems in the script, not the agent. (1) "re-created by the service (1614)": Windows re-created the C: journal before the service's next poll, so the service saw only the loss (the journal was back and monitoring resumed). The check now accepts 1614 or 1612 and says which happened. (2) No `E:` drive was attached, so the script crashed in `Join-Path`; it now reports a missing drive and continues to the summary. Rerun pending | 2026-11-28 |
-| 4c. Audit remediation, `Verify-A5.ps1 -Quick -UsbDrive E: -IncludeJournalReset` at `0f3962c` | **PASS, 30/30** (FAT32 stick attached as E:). Includes shared-folder inventory, out-of-scope skip, journal reset, and deletion while running (handled through 1612, Windows re-created the journal first, L13), USB labelling; 0 worker failures. Full run started: the scoped inventory of C: queued 12,846 files (row 2e, whole volume: 40,101) | 2026-11-29 |
+| 4c. Audit remediation, `Verify-A5.ps1 -Quick -UsbDrive E: -IncludeJournalReset` at `0f3962c` | **PASS, 30/30** (FAT32 stick attached as E:). Includes shared-folder inventory, out-of-scope skip, journal reset, and deletion while running (handled through 1612, Windows re-created the journal first, L13), USB labelling; 0 worker failures | 2026-11-29 |
+| 4d. Audit remediation, full run `Verify-A5.ps1 -UsbDrive E: -IncludeJournalReset` at `0f3962c` | **PASS, 28/28.** Initial inventory of C: 74.3 min (41,191 walked, 41,372 scanned, 0 worker failures, outbox 1,607); rescan 99.9% cache hits in 0.1 min; journal reset and deletion while running handled; out-of-scope folder not inventoried; FAT32 USB file labelled. The scoped walk is about as large as the whole-volume walk of row 2e (40,101): on this VM almost all non-excluded files are inside the user profile (AppData, the NuGet package cache), so scoping removed little here (see D12). It was slightly slower because inventory now runs in background mode (D13) | 2026-11-29 |
 | 3. Manual checks (Process Explorer, logs, ACLs, symlink) | After the full run: `%ProgramData%\Dlp` ACL is `NT AUTHORITY\SYSTEM:(OI)(CI)(F)` only (an elevated admin gets access denied; read via a one-off SYSTEM scheduled task); no file paths in the logs or in the last 300 Dlp events. Symlink skip verified by `SymbolicLink_IsSkipped` (row 1b). Process Explorer check of the worker pending | 2026-11-28 |
 
 1. Done 2026-11-28 (row 2e above; only the optional Process Explorer look at a worker remains).
@@ -554,14 +555,8 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 2. Done 2026-11-27: `SymbolicLink_IsSkipped` passed elevated on the Windows 10 VM (L4).
 3. A6 onwards (server link, outbox drain, connector, OS policy, helper, installer): not started.
    Contracts C8 (tamper) and C9 (finding) are agent-side drafts for alignment with the server.
-4. **Next: re-verify the audit remediation (section 4.14) on the VM.**
-   1. Part 1: Debug and Release builds with 0 warnings, then all three test suites. The Service
-      suite has not run since the audit fixes: Smart App Control blocks it locally (L1).
-   2. `Verify-A5.ps1 -Quick -UsbDrive E: -IncludeJournalReset`, elevated. New checks: shared
-      folder inventoried, out-of-scope folder skipped, journal deleted while running re-created
-      (1614).
-   3. The full run without `-Quick`. The inventory of C: now covers only `C:\Users` and the
-      test folder, so expect it to be much shorter than the 68.9 min of row 2e.
+4. Done 2026-11-29: the audit remediation (section 4.14) is VM-verified. 314/314 tests (row 4a),
+   quick run 30/30 (row 4c), full run 28/28 (row 4d).
 5. Installer (A12): create `%ProgramData%\Dlp` itself with the SYSTEM-only ACL, removing any
    directory that existed before installation (L11). Expose `Dlp:SharedFolders` as an install
    or policy setting.
@@ -583,7 +578,7 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
 | D9 | Fast VM verification via a Debug-only walk limit | (a) always wait for the full walk; (b) a config option in all builds; (c) Debug-only option | (a) costs hours per run; (b) would let a local admin silently narrow production scanning; (c) keeps Release behaviour fixed and is visible as event 1603 |
 | D11 | Workers run on a private desktop; the AppContainer gets read access to the service window station | (a) grant access to the shared session-0 desktop; (b) private named window station plus desktop; (c) private desktop on the existing station, plus a station ACE for this AppContainer only | (a) exposes every service's windows on that desktop; (b) needs SYSTEM (fails in tests as admin, error 5); (c) works for both, the worker reaches no other desktop, and the station access equals what Windows grants every AppContainer on WinSta0 |
 
-| D12 | Initial scan covers user profiles plus configured shared folders | (a) whole fixed volumes (A5 as first built); (b) profiles plus `Dlp:SharedFolders` | (b) is what REV7.2 4.3 specifies. It cuts the inventory to where user data lives, while journal monitoring still sees new files anywhere. Shared folders must be absolute local paths, so configuration cannot point the SYSTEM scanner at a network share |
+| D12 | Initial scan covers user profiles plus configured shared folders | (a) whole fixed volumes (A5 as first built); (b) profiles plus `Dlp:SharedFolders` | (b) is what REV7.2 4.3 specifies. It limits the inventory to where user data lives, while journal monitoring still sees new files anywhere. On the test VM it removed little (row 4d), because most non-excluded files are in the profile. AppData is deliberately not excluded: Outlook data files, downloads and synced files live there. Shared folders must be absolute local paths, so configuration cannot point the SYSTEM scanner at a network share |
 | D13 | Background mode = VeryLow I/O hint + below-normal worker | (a) idle priority class; (b) below normal; (c) no change | (a) can starve the worker into its 60 s wall-clock timeout on a busy machine, so files would end Pending. (b) yields to the user and still finishes. The walk thread already runs in `THREAD_MODE_BACKGROUND_BEGIN` |
 | D14 | Re-create a deleted change journal | (a) wait for a restart or an admin; (b) re-create it with Windows' defaults, throttled | Deleting the journal was a silent way to stop monitoring. (b) restores it within seconds and rescans what was missed. An admin can still delete it again, but every re-creation is logged (1614) |
 | D15 | A sanctioned destination covers its label and every lower label, for uploads only | (a) exact label only; (b) at or below, any channel; (c) at or below, upload only | (a) blocks an Internal file where a Confidential one is allowed, which is inconsistent. (b) would also exempt paste and print, but REV7.2 5.1 sanctions uploads only. (c) is consistent and no wider than the specification |
