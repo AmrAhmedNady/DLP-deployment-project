@@ -117,9 +117,9 @@ internal sealed class ServiceTestEnvironment : IDisposable
         {
             Directory.Delete(_root, recursive: true);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Best effort: a lingering WAL handle must not fail the test.
+            // Best effort: a lingering handle or junction attribute must not fail the test.
         }
     }
 }

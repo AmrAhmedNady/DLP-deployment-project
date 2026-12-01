@@ -136,6 +136,12 @@ public static class PolicyEvaluator
         if (request.State != ScanState.Scanned)
         {
             action = rule.PendingAction ?? rule.Action;
+            if (request.Label >= rule.MinLabel && rule.Action > action)
+            {
+                // A known label that already triggers the rule (e.g. an admin-flagged oversize or
+                // encrypted file) must never be softened by pending_action.
+                action = rule.Action;
+            }
         }
         else if (request.Label < rule.MinLabel)
         {

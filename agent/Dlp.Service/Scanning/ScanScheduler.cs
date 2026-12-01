@@ -200,7 +200,8 @@ public sealed partial class ScanScheduler : BackgroundService
             }
 
             FileIdentity identity = file!.Identity;
-            string config = DetectionConfig(_policy.Effective);
+            PolicyBundle bundle = _policy.Effective;
+            string config = DetectionConfig(bundle);
             CachedFile? cached = _cache.TryGetFresh(identity.VolumeSerial, identity.FileId, identity.Size,
                 identity.LastWriteUtcTicks, identity.Usn, config);
             if (cached is not null)
@@ -220,8 +221,8 @@ public sealed partial class ScanScheduler : BackgroundService
             }
 
             return identity.Size > _options.MaxFileBytes
-                ? Done(RecordOversize(file, path, config))
-                : Done(await AnalyzeAsync(file, path, config, background, cancellationToken).ConfigureAwait(false));
+                ? Done(RecordOversize(file, path, bundle, config))
+                : Done(await AnalyzeAsync(file, path, bundle, config, background, cancellationToken).ConfigureAwait(false));
         }
     }
 
@@ -315,11 +316,12 @@ public sealed partial class ScanScheduler : BackgroundService
     /// </summary>
     /// <param name="file">Open file.</param>
     /// <param name="path">Path.</param>
+    /// <param name="bundle">Effective policy snapshot for this scan.</param>
     /// <param name="config">Detection fingerprint.</param>
     /// <param name="background">Run the worker at below-normal priority.</param>
     /// <param name="cancellationToken">Cancellation.</param>
     /// <returns>Disposition.</returns>
-    private async Task<ScanDisposition> AnalyzeAsync(ScanFile file, string path, string config, bool background,
+    private async Task<ScanDisposition> AnalyzeAsync(ScanFile file, string path, PolicyBundle bundle, string config, bool background,
         CancellationToken cancellationToken)
     {
         string? sha256 = HashFile(file);
@@ -329,7 +331,6 @@ public sealed partial class ScanScheduler : BackgroundService
         }
 
         Label? flag = _cache.GetFlag(sha256);
-        PolicyBundle bundle = _policy.Effective;
         WorkerJob job = BuildJob(path, checked((int)file.Identity.Size), flag, bundle);
 
         (WorkerResult? result, string failureReason) = await RunWithRetriesAsync(
@@ -431,9 +432,10 @@ public sealed partial class ScanScheduler : BackgroundService
     /// <summary>Records a file above the size limit as Pending without parsing it (the hash is still computed).</summary>
     /// <param name="file">Open file.</param>
     /// <param name="path">Path.</param>
+    /// <param name="bundle">Effective policy snapshot for this scan.</param>
     /// <param name="config">Detection fingerprint.</param>
     /// <returns>Disposition.</returns>
-    private ScanDisposition RecordOversize(ScanFile file, string path, string config)
+    private ScanDisposition RecordOversize(ScanFile file, string path, PolicyBundle bundle, string config)
     {
         string? sha256 = HashFile(file);
         if (sha256 is null || !IsUnchanged(file))
@@ -441,7 +443,6 @@ public sealed partial class ScanScheduler : BackgroundService
             return ScanDisposition.Changed;
         }
 
-        PolicyBundle bundle = _policy.Effective;
         Store(file.Identity, path, sha256,
             LabelResolver.Resolve(new Dictionary<string, int>(), bundle.Thresholds, _cache.GetFlag(sha256)),
             ScanState.Pending, FileKind.Unknown, new Dictionary<string, int>(), [ReasonCodes.SizeLimit], bundle, config);
@@ -532,9 +533,9 @@ public sealed partial class ScanScheduler : BackgroundService
             ContentLength = length,
         };
         job.CanarySha256.AddRange(bundle.CanarySha256.Order(StringComparer.Ordinal));
-        foreach ((Label label, IReadOnlyDictionary<string, int> perDetector) in bundle.Thresholds.ByLabel)
+        foreach ((Label label, IReadOnlyDictionary<string, int> perDetector) in bundle.Thresholds.ByLabel.OrderBy(kv => kv.Key))
         {
-            foreach ((string detector, int minimum) in perDetector)
+            foreach ((string detector, int minimum) in perDetector.OrderBy(kv => kv.Key, StringComparer.Ordinal))
             {
                 // The worker rejects thresholds below 1; zero means "disabled" in the bundle.
                 if (minimum >= 1)

@@ -8,8 +8,9 @@ build step), **Limitation** (accepted risk, documented).
 | # | Topic | Status |
 |---|---|---|
 | 5 | DPAPI scope for the cache column key | Decided |
-| 6 | Worker process reuse | Open (A4) |
-| 7 | Worker restricted token | Open (A4) |
+| 6 | Worker process reuse | Decided |
+| 7 | Worker sandbox: AppContainer instead of restricted token | Decided |
+| 8 | File monitoring: lost change events | Decided |
 | 14 | Toast AppUserModelID for the helper | Open (A7/A12) |
 | 15 | Canary hashes are brute-forceable | Limitation |
 | 16 | Password-protected Office documents | Decided |

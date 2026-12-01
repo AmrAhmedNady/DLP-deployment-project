@@ -122,6 +122,20 @@ public class PolicyTests
         Assert.Equal(PolicyAction.Warn, d.Action);
     }
 
+    /// <summary>
+    /// A pending/encrypted file whose label is already known to trigger the rule (e.g. an admin-flagged
+    /// oversize or encrypted file) is never softened by a weaker pending_action.
+    /// </summary>
+    [Theory]
+    [InlineData(ScanState.Pending, Label.Confidential)]
+    [InlineData(ScanState.EncryptedArchive, Label.Secret)]
+    public void Evaluate_PendingWithKnownSensitiveLabel_IsNotSoftenedByPendingAction(ScanState state, Label label)
+    {
+        PolicyDecision d = PolicyEvaluator.Evaluate(Bundle("enforce"), Upload(label) with { State = state });
+        Assert.Equal(PolicyAction.Block, d.Action);
+        Assert.Equal("r1", d.RuleId);
+    }
+
     /// <summary>The Elevated tier tightens pending content too (regression: it used to be ignored).</summary>
     [Fact]
     public void Evaluate_Elevated_TightensPending()

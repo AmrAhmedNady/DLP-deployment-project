@@ -173,7 +173,17 @@ public sealed class ServiceAuditTests : IDisposable
             Assert.Equal(0, mklink.ExitCode);
         }
 
-        Assert.Throws<IOException>(() => SecureDirectories.CreateRealDirectory(link));
-        SecureDirectories.CreateRealDirectory(target);
+        try
+        {
+            Assert.Throws<IOException>(() => SecureDirectories.CreateRealDirectory(link));
+            SecureDirectories.CreateRealDirectory(target);
+        }
+        finally
+        {
+            if (Directory.Exists(link))
+            {
+                Directory.Delete(link);
+            }
+        }
     }
 }

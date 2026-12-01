@@ -4,7 +4,7 @@ Living document, updated with every finished step. Authoritative design: ARCH-DL
 IMPL-DLP-01 rev 1.1 (IMPL). This file records what is built, how, which options were chosen and why,
 and what is still pending.
 
-Last updated: 2026-11-29 (A1-A5 audit remediation done and VM-verified, section 4.14; A6 next)
+Last updated: 2026-12-01 (post-review A1-A5 fixes and test teardown fix VM-verified: 316/316 tests pass, section 4.15; A6 next)
 
 ## 1. Repository and scope
 
@@ -45,6 +45,7 @@ Environment notes:
 | A4 Worker sandbox + ScanScheduler | Done and VM-verified under the LocalSystem service (private worker desktop, D11): 40,159 files scanned, 0 worker failures |
 | A5 FileMonitor | Done and VM-verified: `Verify-A5.ps1` full run 23/23 (journal, initial scan, live changes, restart replay, cache rescan, journal reset, FAT32 USB); see section 5 |
 | A1-A5 audit remediation | High and Medium findings fixed with regression tests (section 4.14) and VM-verified: 314/314 tests, full `Verify-A5.ps1` run 28/28 |
+| A1-A5 post-review fixes | `PolicyEvaluator` flagged-pending fix, `ScanScheduler` policy snapshot & canonical threshold ordering, doc sync, junction teardown fix (section 4.15); Debug/Release builds 0 warnings; **VM-verified 316/316 tests** |
 | A6-A14 | Not started (out of scope of this pass) |
 
 ## 4. Finished steps (log)
@@ -519,6 +520,36 @@ Local test runs: Smart App Control blocked all three test assemblies on the deve
 in this session (L1), so the complete suite (Detection, Trust and Service, including the new
 tests) runs on the VM. Debug and Release builds: 0 warnings, 0 errors.
 
+### 4.15 A1-A5 post-review fixes (2026-12-01)
+
+- **`PolicyEvaluator.RuleAction` (known sensitive label on Pending/Encrypted files).** When a file's
+  state is not `Scanned` (e.g. an oversize, worker-failed, or encrypted-archive file) **and** its
+  label already meets or exceeds `rule.MinLabel` (such as an admin-flagged `Secret` or
+  `Confidential` file), `pending_action` can no longer soften the verdict below `rule.Action`.
+  Regression tests: `PolicyTests.Evaluate_PendingWithKnownSensitiveLabel_IsNotSoftenedByPendingAction`
+  (2 cases: `Pending` + `Confidential`, `EncryptedArchive` + `Secret`).
+- **`ScanScheduler` single policy snapshot and canonical threshold ordering.** `ScanFileAsync` now
+  captures `_policy.Effective` once and passes that snapshot into `AnalyzeAsync` and
+  `RecordOversize`, eliminating a race where a concurrent policy update could pair a new bundle's
+  scan with the old bundle's `detection_config` fingerprint. `BuildJob` also sorts thresholds by
+  `(Label, Detector)` so `DetectionConfig` is strictly canonical regardless of dictionary order.
+- **Documentation sync.** Updated the summary table in `docs/architecture-validation.md` so items
+  6 and 7 show `Decided` (matching their body text) and added item 8 (lost change events).
+- **Upcoming A8 note (network shares).** `ScanFile.IsPlainLocalPath` intentionally rejects UNC
+  paths (`\\server\share\...`) for SYSTEM background scanning, and Session 0 cannot see per-user
+  mapped drives. When A8 (`Dlp.Connector`) implements on-demand scanning of network-share uploads
+  (REV7.2 4.3), it must handle user-accessible share paths separately (e.g. via client-user
+  impersonation or Chrome-supplied bytes) rather than calling `ScanFile.TryOpen` as SYSTEM.
+
+- **Test cleanup fix (`DataDirectory_Junction_IsRefused`).** VM run hit 315/316 because
+  `ServiceTestEnvironment.Dispose()` threw `UnauthorizedAccessException` deleting the test
+  junction `planted` recursively. `DataDirectory_Junction_IsRefused` now removes the junction
+  non-recursively in a `finally` block, and `ServiceTestEnvironment.Dispose()` catches
+  `UnauthorizedAccessException` alongside `IOException` during best-effort temp cleanup.
+
+Local verification: Debug and Release builds pass with 0 warnings, 0 errors. VM verification
+(Windows 10 Pro, build 19045.6456): **316/316 tests pass** after the teardown fix.
+
 ## 5. Pending steps
 
 VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.404):
@@ -561,6 +592,9 @@ VM verification progress (Windows 10 Pro 21H2, build 19044.1288, .NET SDK 10.0.4
    directory that existed before installation (L11). Expose `Dlp:SharedFolders` as an install
    or policy setting.
 6. Optional: proactive re-labelling after a policy change (L12).
+7. Done 2026-12-01: `dotnet test Dlp.Agent.slnx` passed **316/316** on the Windows 10 VM.
+8. Connector (A8): handle on-demand upload scanning for network shares / per-user mapped drives
+   (REV7.2 4.3), since `ScanFile.TryOpen` rejects UNC paths as SYSTEM (section 4.15).
 
 ## 6. Decisions and options
 
